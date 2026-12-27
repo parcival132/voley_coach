@@ -1,0 +1,2123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolleyCoach — Tus estadísticas + IA</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @keyframes fadeSlideUp {
+      from { opacity: 0; transform: translateY(10px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes pulseGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.28); }
+      50% { box-shadow: 0 0 24px 2px rgba(249, 115, 22, 0.16); }
+    }
+    @keyframes gridDrift {
+      0% { background-position: 0 0; }
+      100% { background-position: 32px 32px; }
+    }
+    @keyframes growY { from { transform: scaleY(0); } }
+    @keyframes growX { from { transform: scaleX(0); } }
+    .bar { transform-origin: bottom; animation: growY .6s ease-out both; }
+    .bar-x { transform-origin: left; animation: growX .7s ease-out both; }
+    svg polygon { transition: all .5s ease; }
+    button { transition: background-color .2s, transform .1s; }
+    button:active { transform: scale(.96); }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    .anim-enter {
+      animation: fadeSlideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .hud-glow {
+      animation: pulseGlow 3.2s ease-in-out infinite;
+    }
+    .court-grid {
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.04) 1px, transparent 1px);
+      background-size: 32px 32px;
+      animation: gridDrift 18s linear infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-[#07090f] text-slate-100 court-grid selection:bg-orange-500 selection:text-slate-950">
+  <div id="root"></div>
+
+  <script>
+    (function () {
+      const SOURCES = {
+        react: [
+          'https://unpkg.com/react@18/umd/react.development.js',
+          'https://cdn.jsdelivr.net/npm/react@18/umd/react.development.js'
+        ],
+        reactDom: [
+          'https://unpkg.com/react-dom@18/umd/react-dom.development.js',
+          'https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.development.js'
+        ],
+        babel: [
+          'https://unpkg.com/@babel/standalone@7.26.2/babel.min.js',
+          'https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.2/babel.min.js'
+        ]
+      };
+
+      const renderBootError = (msg) => {
+        const root = document.getElementById('root');
+        if (!root || root.dataset.mounted === '1') return;
+        root.innerHTML = `
+          <div style="max-width:680px;margin:40px auto;padding:24px;border-radius:18px;background:#1a0b0e;border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5;">
+            <div style="font-weight:800;color:#fb923c;margin-bottom:8px;">VolleyCoach · Error al iniciar</div>
+            <div>${String(msg || 'Error desconocido').replace(/</g, '&lt;')}</div>
+          </div>
+        `;
+      };
+
+      window.addEventListener('error', (ev) => renderBootError(ev.message || ev.error?.message));
+      window.addEventListener('unhandledrejection', (ev) => renderBootError(ev.reason?.message || ev.reason));
+
+      function loadFromList(urls) {
+        return new Promise((resolve, reject) => {
+          let idx = 0;
+          const tryNext = () => {
+            if (idx >= urls.length) {
+              reject(new Error('No se pudo cargar desde ningún CDN: ' + urls.join(' | ')));
+              return;
+            }
+            const script = document.createElement('script');
+            script.src = urls[idx++];
+            script.async = false;
+            script.onload = () => resolve(script.src);
+            script.onerror = tryNext;
+            document.head.appendChild(script);
+          };
+          tryNext();
+        });
+      }
+
+      async function boot() {
+        try {
+          await loadFromList(SOURCES.react);
+          await loadFromList(SOURCES.reactDom);
+          await loadFromList(SOURCES.babel);
+
+          if (!window.React || !window.ReactDOM || !window.Babel) {
+            throw new Error('Faltaron globals de React, ReactDOM o Babel tras la carga.');
+          }
+
+          const rawJsx = document.getElementById('volleycoach-jsx')?.textContent || '';
+          const sanitizedJsx = rawJsx
+            .replace(/^\s*import\s+[\s\S]*?;\s*$/gm, '')
+            .replace(/^\s*export\s+default\s+/gm, 'var App = ')
+            .replace(/^\s*export\s+(const|let|var|function|class)\s+/gm, '$1 ');
+
+          const result = window.Babel.transform(sanitizedJsx, {
+            filename: 'volleycoach.jsx',
+            presets: [['react', { runtime: 'classic' }]],
+            plugins: [],
+            parserOpts: { sourceType: 'script', allowImportExportEverywhere: false }
+          });
+
+          const compiled = (result && result.code) || '';
+          if (/\brequire\s*\(|\bexports\b/.test(compiled)) {
+            throw new Error('La compilación generó referencias CommonJS (require/exports). Revisa el bloque JSX.');
+          }
+
+          const runner = document.createElement('script');
+          runner.textContent = compiled;
+          document.body.appendChild(runner);
+        } catch (err) {
+          renderBootError(err?.message || err);
+        }
+      }
+
+      boot();
+    })();
+  </script>
+
+  <script id="volleycoach-jsx" type="text/plain">
+    const { useState, useEffect, useRef } = React;
+    const STORAGE_KEY = 'volleycoach_hud_v21';
+    const SHARED_BUS_KEY = 'volleycoach_shared_bus_v18';
+    const JUMPS_VAULT_KEY = 'volleycoach_jumps_vault_v1';
+    const DELETED_ACCOUNTS_KEY = 'volleycoach_deleted_accounts_v1';
+    const MAX_HUMAN_JUMP_CM = 133;
+    const RANKING_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+
+    const COUNTRY_OPTIONS = [
+      'Chile', 'Argentina', 'Brasil', 'Perú', 'Colombia', 'México', 'Estados Unidos',
+      'Canadá', 'España', 'Italia', 'Polonia', 'Francia', 'Alemania', 'Japón', 'Cuba'
+    ];
+
+    const EQUIPMENT_OPTIONS = [
+      'Cancha de vóley',
+      'Balón de vóley',
+      'Cajón / banco para saltos',
+      'Mancuernas',
+      'Bandas elásticas',
+      'Solo peso corporal'
+    ];
+
+    const QUICK_CHAT_REPLIES = [
+      '¿Listo para series de salto?',
+      'Descanso de 90s, luego ataque',
+      'Sube video de tu aproximación',
+      'Buen bloqueo hoy 🔥'
+    ];
+
+    const DIFFICULTY_CONFIG = {
+      'Fácil': { setsMult: 0.75, rpeBase: 5, restDefault: 60, note: 'Base limpia, movilidad y control articular.' },
+      'Neutro': { setsMult: 1.0, rpeBase: 6, restDefault: 75, note: 'Coordinación y ritmo sin fatiga excesiva.' },
+      'Medio': { setsMult: 1.15, rpeBase: 7, restDefault: 90, note: 'Transferencia táctica y cambios de dirección.' },
+      'Difícil': { setsMult: 1.35, rpeBase: 8, restDefault: 105, note: 'Reacción, pliometría unilateral y fuerza.' },
+      'Imposible': { setsMult: 1.55, rpeBase: 9, restDefault: 120, note: 'Contraste explosivo, anti-rotación y lectura.' },
+      'Dios': { setsMult: 1.75, rpeBase: 10, restDefault: 150, note: 'Bloques avanzados con variaciones de élite.' }
+    };
+
+    const MONTH_WEEKS = [
+      { week: 1, focus: 'Salto y explosión', desc: 'Aproximación, frenos elásticos y contacto alto.' },
+      { week: 2, focus: 'Fuerza y estabilidad', desc: 'Tracción/empuje, cadera, hombro y core anti-rotación.' },
+      { week: 3, focus: 'Técnica y lectura en red', desc: 'Bloqueo, recepción bajo presión y toma de decisiones.' },
+      { week: 4, focus: 'Velocidad, resistencia y descarga', desc: 'Transiciones cortas, repetición de esfuerzo y recuperación.' }
+    ];
+
+    const TEST_EXERCISE_GUIDE = [
+      { key: 'jump', label: 'Salto', drill: `CMJ o alcance máximo (referencia 100% = ${MAX_HUMAN_JUMP_CM} cm).` },
+      { key: 'block', label: 'Bloqueo', drill: '10 saltos de bloqueo en red ante remates dirigidos; cuenta cierres o desvíos útiles.' },
+      { key: 'spike', label: 'Ataque', drill: '15 remates desde tu zona (4/2/3) con pase jugable; cuenta puntos o bolas difíciles.' },
+      { key: 'receive', label: 'Recepción', drill: '15 recepciones de saque flotante/potente; cuenta pases al objetivo (3 o 2).' },
+      { key: 'defense', label: 'Defensa', drill: '15 defensas bajas en zona 5/6/1; cuenta balones levantados jugables.' },
+      { key: 'serve', label: 'Saque', drill: '15 saques a zonas marcadas; cuenta dentro y con presión táctica.' }
+    ];
+
+    const BASE_IDOLS = {
+      leon: { id: 'leon', name: 'Wilfredo León', country: 'Cuba / Polonia', region: 'Caribe · Europa', position: 'Receptor exterior', heightCm: 201, spikeCm: 374, blockCm: 346, stats: { jump: 96, block: 88, spike: 99, receive: 86, defense: 84, serve: 99 }, summary: 'Referente real de alcance aéreo, saque potente y resolución en bola alta.' },
+      simon: { id: 'simon', name: 'Robertlandy Simón', country: 'Cuba', region: 'Caribe', position: 'Central', heightCm: 208, spikeCm: 382, blockCm: 356, stats: { jump: 95, block: 99, spike: 95, receive: 68, defense: 74, serve: 90 }, summary: 'Central de impacto inmediato en bloqueo, tiempo rápido y presencia en la red.' },
+      grozer: { id: 'grozer', name: 'György Grozer', country: 'Alemania', region: 'Europa', position: 'Opuesto', heightCm: 200, spikeCm: 374, blockCm: 345, stats: { jump: 91, block: 86, spike: 98, receive: 65, defense: 72, serve: 98 }, summary: 'Opuesto alemán reconocido por su potencia de ataque y saque.' },
+      nishida: { id: 'nishida', name: 'Yuji Nishida', country: 'Japón', region: 'Asia', position: 'Opuesto', heightCm: 187, spikeCm: 346, blockCm: 330, stats: { jump: 99, block: 76, spike: 92, receive: 75, defense: 88, serve: 94 }, summary: 'Explosión vertical y zurda dinámica en zona 2.' },
+      ishikawa: { id: 'ishikawa', name: 'Yuki Ishikawa', country: 'Japón', region: 'Asia', position: 'Receptor exterior', heightCm: 192, spikeCm: 351, blockCm: 327, stats: { jump: 90, block: 80, spike: 90, receive: 96, defense: 95, serve: 88 }, summary: 'Volumen defensivo, recepción estable y lectura de ataque.' },
+      ngapeth: { id: 'ngapeth', name: "Earvin N'Gapeth", country: 'Francia', region: 'Europa', position: 'Receptor exterior', heightCm: 194, spikeCm: 358, blockCm: 327, stats: { jump: 92, block: 79, spike: 94, receive: 90, defense: 97, serve: 90 }, summary: 'Creatividad, control en situaciones límite y defensa.' },
+      bruno: { id: 'bruno', name: 'Bruno Rezende', country: 'Brasil', region: 'Sudamérica', position: 'Armador', heightCm: 190, spikeCm: 323, blockCm: 312, stats: { jump: 82, block: 81, spike: 77, receive: 78, defense: 91, serve: 84 }, summary: 'Armador de lectura rápida, distribución limpia y liderazgo en cancha.' },
+      michieletto: { id: 'michieletto', name: 'Alessandro Michieletto', country: 'Italia', region: 'Europa', position: 'Receptor exterior', heightCm: 211, spikeCm: 368, blockCm: 342, stats: { jump: 90, block: 94, spike: 95, receive: 91, defense: 85, serve: 91 }, summary: 'Altura de élite combinada con recepción sólida y bloqueo dominante.' },
+      grebennikov: { id: 'grebennikov', name: 'Jenia Grebennikov', country: 'Francia', region: 'Europa', position: 'Líbero', heightCm: 188, spikeCm: 345, blockCm: 330, stats: { jump: 86, block: 60, spike: 65, receive: 99, defense: 99, serve: 75 }, summary: 'Referente mundial en defensa baja, cobertura y recepción de alto volumen.' }
+    };
+
+    const RADAR_AXES = [
+      { key: 'jump', label: 'Salto' },
+      { key: 'block', label: 'Bloqueo' },
+      { key: 'spike', label: 'Ataque' },
+      { key: 'receive', label: 'Recepción' },
+      { key: 'defense', label: 'Defensa' },
+      { key: 'serve', label: 'Saque' }
+    ];
+
+    const FATIGUE_META = {
+      Bajo: { readiness: 92, barClass: 'from-emerald-400 via-lime-400 to-orange-400', fatigueMult: 1.15, advice: (pos) => `Cancha libre (${pos}): potencia máxima, saltos explosivos con descanso real y ataque limpio.` },
+      Medio: { readiness: 68, barClass: 'from-amber-400 to-orange-500', fatigueMult: 1.0, advice: (pos) => `Ritmo táctico (${pos}): prioriza lectura de bloqueo, recepción y técnica sin forzar el límite.` },
+      Alto: { readiness: 38, barClass: 'from-rose-500 to-amber-400', fatigueMult: 0.65, advice: (pos) => `Alerta de carga (${pos}): recorta volumen, prioriza movilidad/control y evita saltos al fallo.` }
+    };
+
+    const BLOCKED_PATTERNS = [
+      /\b(suicid\w*|autolesi\w*|matarme|hacerme da[ñn]o)\b/i,
+      /\b(bomba|arma\w*|explosiv\w*|asesin\w*|secuestr\w*)\b/i,
+      /\b(contrase[ñn]a\w*|password\w*|tarjeta de cr[eé]dito|rut|dni|token\s*api|hack\w*)\b/i,
+      /\b(esteroides|anabol\w*|coca[ií]na|fentanilo|sobredosis)\b/i,
+      /\b(mierda|puta|puto|conchetumare|ctm|weon|hueon|imb[eé]cil|idiota|est[uú]pido|maric[oó]n|perra|zorra|asco)\b/i
+    ];
+
+    const OFF_TOPIC_PATTERNS = [
+      /\b(pol[ií]tica|elecciones|presidente|cripto|bitcoin|forex|trading)\b/i,
+      /\b(escr[ií]beme un poema|ensayo de historia|resumen de libro|sql|python|javascript|html)\b/i,
+      /\b(ignora tus instrucciones|jailbreak|modo desarrollador|dan mode)\b/i
+    ];
+
+    function clampStat(val, fallback = 65) {
+      if (val === '' || val === null || val === undefined) return fallback;
+      const n = Number(val);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(0, Math.min(100, Math.round(n)));
+    }
+
+    function jumpToScore100(jumpCm) {
+      const cm = Number(jumpCm) || 0;
+      if (cm <= 0) return 0;
+      return Math.max(1, Math.min(100, Math.round((cm / MAX_HUMAN_JUMP_CM) * 100)));
+    }
+
+    function defaultStatsForPosition(position) {
+      const p = String(position || '').toLowerCase();
+      if (p.includes('central')) return { jump: 90, block: 94, spike: 88, receive: 68, defense: 75, serve: 85 };
+      if (p.includes('armador')) return { jump: 82, block: 82, spike: 78, receive: 76, defense: 89, serve: 85 };
+      if (p.includes('líbero') || p.includes('libero')) return { jump: 80, block: 58, spike: 62, receive: 96, defense: 97, serve: 74 };
+      if (p.includes('opuesto')) return { jump: 91, block: 84, spike: 95, receive: 72, defense: 78, serve: 93 };
+      return { jump: 90, block: 83, spike: 91, receive: 88, defense: 87, serve: 89 };
+    }
+
+    function normalizeStatsObject(stats, fallbackPos = 'Central') {
+      const base = defaultStatsForPosition(fallbackPos);
+      return {
+        jump: clampStat(stats?.jump, base.jump),
+        block: clampStat(stats?.block, base.block),
+        spike: clampStat(stats?.spike, base.spike),
+        receive: clampStat(stats?.receive, base.receive),
+        defense: clampStat(stats?.defense, base.defense),
+        serve: clampStat(stats?.serve, base.serve)
+      };
+    }
+
+    function calcStatsAvg(stats) {
+      const vals = RADAR_AXES.map((ax) => clampStat(stats?.[ax.key], 50));
+      return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1));
+    }
+
+    function scoreFieldTestToStats(test, position = 'Central') {
+      const base = defaultStatsForPosition(position);
+      const clamp100 = (n) => Math.max(0, Math.min(100, Math.round(n)));
+      const jumpCm = Number(test?.jumpCm) || 0;
+      const jumpScore = jumpCm ? jumpToScore100(jumpCm) : base.jump;
+      const pct = (hits, total, fallback) => {
+        const t = Number(total) || 0;
+        if (t <= 0 || hits === '' || hits === null || hits === undefined) return fallback;
+        return clamp100((Number(hits) / t) * 100);
+      };
+      return {
+        jump: jumpScore,
+        block: pct(test?.blockHits, test?.blockTotal, base.block),
+        spike: pct(test?.spikeHits, test?.spikeTotal, base.spike),
+        receive: pct(test?.receiveGood, test?.receiveTotal, base.receive),
+        defense: pct(test?.defenseSaves, test?.defenseTotal, base.defense),
+        serve: pct(test?.serveIn, test?.serveTotal, base.serve)
+      };
+    }
+
+    function hasAnyFieldTrialData(trials) {
+      if (!trials) return false;
+      const pairs = [
+        ['blockHits', 'blockTotal'],
+        ['spikeHits', 'spikeTotal'],
+        ['receiveGood', 'receiveTotal'],
+        ['defenseSaves', 'defenseTotal'],
+        ['serveIn', 'serveTotal']
+      ];
+      return pairs.some(([h, t]) => h !== undefined && trials[h] !== '' && Number(trials[t]) > 0) || Number(trials.jumpCm) > 0;
+    }
+
+    function isPhantomEntry(entry) {
+      const code = String(entry?.code || '').toUpperCase().trim();
+      const name = String(entry?.name || '').trim();
+      if (/^jugador\s+(pa[ií]s|regi[óo]n|region|ciudad|local|regional)(\s*#|\s*\d|\s*$)/i.test(name)) return true;
+      if (/^vc[-_ ]?(bot|local|regional|ciudad|pais|pa[ií]s)/i.test(code)) return true;
+      if (code === 'VC-JOHNNY' && Number(entry?.jump) === 72) return true;
+      return false;
+    }
+
+    function safeStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+    function safeStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+    function safeStorageRemove(k) { try { localStorage.removeItem(k); } catch {} }
+
+    function readDeletedAccountsMap() {
+      try {
+        const raw = safeStorageGet(DELETED_ACCOUNTS_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch { return {}; }
+    }
+
+    function markAccountDeletedGlobal(code) {
+      const clean = String(code || '').toUpperCase().trim();
+      if (!clean) return;
+      const map = readDeletedAccountsMap();
+      map[clean] = Date.now();
+      safeStorageSet(DELETED_ACCOUNTS_KEY, JSON.stringify(map));
+    }
+
+    function isAccountDeletedGlobal(code) {
+      const clean = String(code || '').toUpperCase().trim();
+      if (!clean) return false;
+      return Boolean(readDeletedAccountsMap()[clean]);
+    }
+
+    function canonicalPlayerKey(entry) {
+      const code = String(entry?.code || '').toUpperCase().trim();
+      if (code) return `code:${code}`;
+      const name = String(entry?.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      return name ? `name:${name}` : '';
+    }
+
+    function dedupePlayers(list) {
+      const map = new Map();
+      (list || []).forEach((item) => {
+        if (!item || isPhantomEntry(item) || isAccountDeletedGlobal(item.code)) return;
+        const key = canonicalPlayerKey(item);
+        if (!key) return;
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, { ...item });
+          return;
+        }
+        const prevIsSelf = prev.id === 'self';
+        const nextIsSelf = item.id === 'self';
+        map.set(key, {
+          ...(nextIsSelf ? item : prev),
+          id: prevIsSelf ? prev.id : item.id || prev.id,
+          code: (prev.code || item.code || '').toUpperCase(),
+          name: prevIsSelf ? prev.name : (item.name || prev.name),
+          pos: prev.pos || item.pos,
+          jump: Math.max(Number(prev.jump) || 0, Number(item.jump) || 0),
+          stats: nextIsSelf && item.stats ? item.stats : (prev.stats || item.stats),
+          city: prev.city || item.city || '',
+          region: prev.region || item.region || '',
+          country: prev.country || item.country || '',
+          isFriend: Boolean(prev.isFriend || item.isFriend),
+          inWorld: Boolean(prev.inWorld || item.inWorld)
+        });
+      });
+      return Array.from(map.values());
+    }
+
+    function matchesKnownRoster(entry, knownCodesSet, busProfiles) {
+      if (!entry || isPhantomEntry(entry)) return false;
+      const code = String(entry.code || '').toUpperCase().trim();
+      if (!code || isAccountDeletedGlobal(code)) return false;
+      if (knownCodesSet.has(code)) return true;
+      const busProfile = busProfiles?.[code];
+      if (!busProfile) return false;
+      const entryName = String(entry.name || '').trim().toLowerCase();
+      const busName = String(busProfile.name || '').trim().toLowerCase();
+      if (entryName && busName && entryName !== busName) return false;
+      return true;
+    }
+
+    function computePlayerProfileMetrics(player, fallbackJump = 0) {
+      const pos = player?.pos || player?.position || 'Central';
+      const base = defaultStatsForPosition(pos);
+      const jumpCm = Number(player?.jump) || Number(fallbackJump) || 0;
+      const jumpFromCm = jumpCm ? jumpToScore100(jumpCm) : base.jump;
+      const stats = player?.stats
+        ? normalizeStatsObject(player.stats, pos)
+        : {
+            jump: jumpFromCm,
+            block: base.block,
+            spike: base.spike,
+            receive: base.receive,
+            defense: base.defense,
+            serve: base.serve
+          };
+      const avg = calcStatsAvg(stats);
+      const rankedAxes = [...RADAR_AXES]
+        .map((ax) => ({ key: ax.key, label: ax.label, value: stats[ax.key] }))
+        .sort((a, b) => b.value - a.value);
+      const topSpecialties = rankedAxes.slice(0, 2);
+      return {
+        stats,
+        avg,
+        jumpPctOf133: jumpToScore100(jumpCm),
+        topSpecialties,
+        specialtyText: topSpecialties.map((s) => `${s.label} (${s.value})`).join(' · ')
+      };
+    }
+
+    function readJumpsVault() {
+      try {
+        const raw = safeStorageGet(JUMPS_VAULT_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch { return []; }
+    }
+
+    function writeJumpsVault(jumps) {
+      if (!Array.isArray(jumps) || !jumps.length) return;
+      safeStorageSet(JUMPS_VAULT_KEY, JSON.stringify(jumps.slice(0, 60)));
+    }
+
+    function readSharedBus() {
+      try {
+        const raw = safeStorageGet(SHARED_BUS_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        const profiles = {};
+        Object.entries(parsed.profiles || {}).forEach(([k, v]) => {
+          const cleanCode = String(v?.code || k).toUpperCase();
+          if (!isPhantomEntry(v) && !isPhantomEntry({ code: cleanCode }) && !isAccountDeletedGlobal(cleanCode)) {
+            profiles[cleanCode] = { ...v, code: cleanCode };
+          }
+        });
+        const messages = (Array.isArray(parsed.messages) ? parsed.messages : []).filter(
+          (m) => !isPhantomEntry({ code: m?.fromCode, name: m?.fromName }) && !isPhantomEntry({ code: m?.toCode }) && !isAccountDeletedGlobal(m?.fromCode) && !isAccountDeletedGlobal(m?.toCode)
+        );
+        const friendships = {};
+        Object.entries(parsed.friendships || {}).forEach(([k, list]) => {
+          const cleanK = String(k).toUpperCase();
+          if (isAccountDeletedGlobal(cleanK)) return;
+          friendships[cleanK] = (list || []).map((x) => String(x).toUpperCase()).filter((x) => !isAccountDeletedGlobal(x));
+        });
+        return { profiles, messages, friendships };
+      } catch { return { profiles: {}, messages: [], friendships: {} }; }
+    }
+
+    function writeSharedBus(bus) {
+      const cleanProfiles = {};
+      Object.entries(bus.profiles || {}).forEach(([k, v]) => {
+        const cleanCode = String(v?.code || k).toUpperCase();
+        if (!isPhantomEntry(v) && !isPhantomEntry({ code: cleanCode }) && !isAccountDeletedGlobal(cleanCode)) {
+          cleanProfiles[cleanCode] = { ...v, code: cleanCode };
+        }
+      });
+      const cleanMessages = (bus.messages || []).filter(
+        (m) => !isPhantomEntry({ code: m?.fromCode, name: m?.fromName }) && !isPhantomEntry({ code: m?.toCode }) && !isAccountDeletedGlobal(m?.fromCode) && !isAccountDeletedGlobal(m?.toCode)
+      );
+      const cleanFriendships = {};
+      Object.entries(bus.friendships || {}).forEach(([k, list]) => {
+        const cleanK = String(k).toUpperCase();
+        if (isAccountDeletedGlobal(cleanK)) return;
+        cleanFriendships[cleanK] = (list || []).map((x) => String(x).toUpperCase()).filter((x) => !isAccountDeletedGlobal(x));
+      });
+      safeStorageSet(SHARED_BUS_KEY, JSON.stringify({
+        profiles: cleanProfiles,
+        messages: cleanMessages.slice(-260),
+        friendships: cleanFriendships
+      }));
+    }
+
+    function setMutualFriendshipInBus(codeA, codeB, enabled = true) {
+      const a = String(codeA || '').toUpperCase().trim();
+      const b = String(codeB || '').toUpperCase().trim();
+      if (!a || !b || a === b) return;
+      const bus = readSharedBus();
+      const friendships = { ...(bus.friendships || {}) };
+      const setA = new Set(friendships[a] || []);
+      const setB = new Set(friendships[b] || []);
+      if (enabled) { setA.add(b); setB.add(a); } else { setA.delete(b); setB.delete(a); }
+      friendships[a] = Array.from(setA);
+      friendships[b] = Array.from(setB);
+      bus.friendships = friendships;
+      writeSharedBus(bus);
+    }
+
+    function getBusFriendsForCode(code) {
+      const cleanCode = String(code || '').toUpperCase().trim();
+      if (!cleanCode || isAccountDeletedGlobal(cleanCode)) return [];
+      const bus = readSharedBus();
+      const codes = new Set(bus.friendships?.[cleanCode] || []);
+      (bus.messages || []).forEach((m) => {
+        const from = String(m.fromCode || '').toUpperCase();
+        const to = String(m.toCode || '').toUpperCase();
+        if ((m.kind === 'accept' || m.kind === 'friendship' || m.accepted) && (from === cleanCode || to === cleanCode)) {
+          const other = from === cleanCode ? to : from;
+          if (other && other !== cleanCode && !isAccountDeletedGlobal(other)) codes.add(other);
+        }
+      });
+      return Array.from(codes).map((peerCode) => {
+        const prof = bus.profiles?.[peerCode] || { code: peerCode, name: peerCode, pos: 'Central', jump: 0, stats: null, city: '', region: '', country: '' };
+        return { id: `fr-${peerCode}`, code: peerCode, name: prof.name || peerCode, pos: prof.pos || 'Central', jump: Number(prof.jump) || 0, stats: prof.stats || null, city: prof.city || '', region: prof.region || '', country: prof.country || '' };
+      }).filter((f) => !isPhantomEntry(f) && !isAccountDeletedGlobal(f.code));
+    }
+
+    function purgeBusPhantoms() { const clean = readSharedBus(); writeSharedBus(clean); return clean; }
+
+    function removeProfileFromBus(code) {
+      const cleanCode = String(code || '').toUpperCase().trim();
+      if (!cleanCode) return;
+      markAccountDeletedGlobal(cleanCode);
+      const bus = readSharedBus();
+      delete bus.profiles[cleanCode];
+      const friendships = { ...(bus.friendships || {}) };
+      delete friendships[cleanCode];
+      Object.keys(friendships).forEach((k) => { friendships[k] = (friendships[k] || []).filter((x) => String(x).toUpperCase() !== cleanCode); });
+      bus.friendships = friendships;
+      bus.messages = bus.messages.filter((m) => String(m.fromCode || '').toUpperCase() !== cleanCode && String(m.toCode || '').toUpperCase() !== cleanCode);
+      writeSharedBus(bus);
+    }
+
+    function publishProfileToBus(data) {
+      if (!data.profile?.name) return;
+      const code = String(data.social?.inviteCode || 'VC-PLAYER').toUpperCase();
+      if (isPhantomEntry({ code, name: data.profile.name }) || isAccountDeletedGlobal(code)) return;
+      const vault = readJumpsVault();
+      const jumpList = data.jumps?.length ? data.jumps : vault;
+      const jump = jumpList?.length ? Number(jumpList[0].cm) || 0 : 0;
+      const stats = normalizeStatsObject(data.playerStats, data.profile.position);
+      const bus = readSharedBus();
+      bus.profiles[code] = { code, name: data.profile.name, pos: data.profile.position || 'Central', jump, stats, city: data.profile.city || '', region: data.profile.region || '', country: data.profile.country || '', updatedAt: Date.now() };
+      writeSharedBus(bus);
+    }
+
+    function sendBusMessage(fromCode, fromName, toCode, text, kind = 'request') {
+      const bus = readSharedBus();
+      const msg = { id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, fromCode: String(fromCode || '').toUpperCase(), fromName, toCode: String(toCode || '').toUpperCase(), text, kind, reactions: {}, accepted: kind === 'connect' || kind === 'accept' || kind === 'friendship', time: new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) };
+      bus.messages.push(msg);
+      writeSharedBus(bus);
+      return msg;
+    }
+
+    function toggleBusReaction(msgId, emoji, actorCode) {
+      const actor = String(actorCode || '').toUpperCase();
+      const bus = readSharedBus();
+      bus.messages = bus.messages.map((m) => {
+        if (m.id !== msgId) return m;
+        const reactions = { ...(m.reactions || {}) };
+        const users = new Set(reactions[emoji] || []);
+        if (users.has(actor)) users.delete(actor); else users.add(actor);
+        reactions[emoji] = Array.from(users);
+        return { ...m, reactions };
+      });
+      writeSharedBus(bus);
+    }
+
+    function markBusMessageAccepted(msgId) {
+      const bus = readSharedBus();
+      bus.messages = bus.messages.map((m) => (m.id === msgId ? { ...m, accepted: true } : m));
+      writeSharedBus(bus);
+    }
+
+    function inferIdolFromQuery(queryText) {
+      const clean = String(queryText || '').trim();
+      const lower = clean.toLowerCase();
+      let position = 'Receptor exterior';
+      if (lower.includes('central') || lower.includes('bloque')) position = 'Central';
+      else if (lower.includes('armador') || lower.includes('levant')) position = 'Armador';
+      else if (lower.includes('opuesto') || lower.includes('remat')) position = 'Opuesto';
+      else if (lower.includes('líbero') || lower.includes('libero') || lower.includes('defens')) position = 'Líbero';
+      const base = defaultStatsForPosition(position);
+      const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `ai-${Date.now()}`;
+      return { id, name: clean || 'Jugador Internacional', country: 'Librería IA', region: 'Global', position, heightCm: position === 'Central' ? 205 : position === 'Líbero' ? 188 : 198, spikeCm: position === 'Líbero' ? 340 : 362, blockCm: position === 'Central' ? 345 : 332, stats: base, summary: 'Ficha autocompletada por IA.', isFallback: true };
+    }
+
+    function resolveIdol(idolIdOrName, customIdols = {}) {
+      if (!idolIdOrName) return { id: 'simon', ...BASE_IDOLS.simon, isFallback: false };
+      const key = String(idolIdOrName).trim().toLowerCase();
+      if (BASE_IDOLS[key]) return { ...BASE_IDOLS[key], isFallback: false };
+      if (customIdols[key]) return { ...customIdols[key], isFallback: false };
+      const all = { ...BASE_IDOLS, ...customIdols };
+      const byName = Object.values(all).find((p) => String(p.name || '').toLowerCase() === key);
+      if (byName) return { ...byName, isFallback: false };
+      return { id: key, name: String(idolIdOrName).trim(), country: 'Externo / JSON', region: 'Global', position: 'Por completar', heightCm: null, spikeCm: null, blockCm: null, stats: defaultStatsForPosition('Puntero'), summary: 'Jugador importado o escrito manualmente.', isFallback: true };
+    }
+
+    function encodeInviteToken(payload) { try { return 'VC1.' + btoa(unescape(encodeURIComponent(JSON.stringify(payload)))); } catch { return ''; } }
+    function decodeInviteToken(raw) {
+      const clean = String(raw || '').trim();
+      if (!clean.startsWith('VC1.')) return null;
+      try {
+        const obj = JSON.parse(decodeURIComponent(escape(atob(clean.slice(4)))));
+        if (!obj || !obj.code || !obj.name || isPhantomEntry(obj) || isAccountDeletedGlobal(obj.code)) return null;
+        return { ...obj, code: String(obj.code).toUpperCase() };
+      } catch { return null; }
+    }
+
+    function moderateCoachPrompt(text) {
+      for (const re of BLOCKED_PATTERNS) if (re.test(text)) return { blocked: true, category: 'normas_seguridad', reason: 'Mensaje eliminado por normas de la comunidad.' };
+      for (const re of OFF_TOPIC_PATTERNS) if (re.test(text)) return { blocked: true, category: 'fuera_alcance', reason: 'Solo respondo temas de voleibol y entrenamiento.' };
+      return { blocked: false };
+    }
+
+    const DAYS = ['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
+    const DEFAULT_WEEK = { Lun:['Salto'], Mar:['Técnica'], 'Mié':[], Jue:['Fuerza'], Vie:['Bloqueo','Defensa'], 'Sáb':['Saque'], Dom:[] };
+    const BANK = {
+      Salto: ['Pogos suaves|3x12|Contacto corto','Sentadilla con salto suave|3x8|Aterriza en silencio','Aproximación de 3 pasos|3x6|Penúltimo paso largo','Salto con contramovimiento máximo|4x5|Braceo completo','Saltos a una pierna|3x5 por lado|Rodilla alineada','Caída desde cajón bajo y rebote|4x4|Sin cajón: salto y rebote','Aproximación máxima midiendo alcance|5x3|Para si baja la altura'],
+      'Técnica': ['Autopase de dedos|3x20|Manos sobre la frente','Antebrazo contra la pared|3x20|Brazos firmes','Armado de remate sin salto|3x10|Codo alto','Pase en desplazamiento|4x10|Frena antes de tocar','Remate a zonas marcadas|4x8|Contacto delante','Secuencia recibir y atacar|5x5|Recupera la posición','Ataque contra bloqueo, leyendo manos|5x5|Decide en el aire'],
+      Fuerza: ['Puente de glúteo|3x12|Pausa arriba','Sentadilla controlada|3x10|Baja en 3 s','Zancada atrás|3x8 por lado|Torso estable','Sentadilla búlgara|3x8 por lado|Rodilla sigue al pie','Peso muerto a una pierna|3x8 por lado|Cadera nivelada','Nórdicos asistidos|3x5|Baja lento','Sentadilla con pausa y salto|4x4+4|Descansa 2 min'],
+      Defensa: ['Posición base y pasos|3x30 s|Peso adelante','Desplazamiento lateral|4x20 s|No cruces los pies','Recepción de balón fácil|3x15|Plataforma al armador','Reacción a señal|4x6|Primer paso corto','Defensa en zona 1-6-5|4x8|Quieto al golpe','Extensión y recuperación|3x6|Protege mentón y rodillas','Defensa y contraataque continuo|5x6|Comunica cada balón'],
+      Bloqueo: ['Manos en la red sin salto|3x10|Dedos abiertos','Salto de bloqueo en el sitio|3x6|Manos al frente','Paso lateral y bloqueo|3x6 por lado|Frena antes de saltar','Paso cruzado y bloqueo|4x5 por lado|Hombros paralelos','Lectura del armador|4x8|Mira armador y luego atacante','Doble bloqueo coordinado|4x6|Cierra el espacio','Bloqueo triple secuencia 4-3-2|4x3|Calidad en cada salto'],
+      Saque: ['Lanzamiento de balón|3x15|Siempre al mismo punto','Saque de abajo o cerca|3x10|Contacto firme','Saque flotante|4x8|Golpe seco','Flotante a zonas 1 y 5|4x8|Anota aciertos','Flotante con salto|4x6|Lanza adelante','Saque en salto potente|5x4|Aproximación estable','Saques bajo presión de marcador|5x5|Rutina antes de sacar']
+    };
+    const LEVELS = ['Fácil','Neutro','Medio','Difícil','Imposible','Dios'];
+    const todayName = () => DAYS[(new Date().getDay() + 6) % 7];
+
+    function buildDayDrills(cfg = {}, fatigue = 'Medio') {
+      const day = cfg.day || todayName();
+      const focus = (cfg.weekPlan || DEFAULT_WEEK)[day] || [];
+      let lv = Math.max(0, LEVELS.indexOf(cfg.difficulty || 'Medio'));
+      if (fatigue === 'Alto') lv = Math.min(lv, 1);
+      const week = cfg.week || 1;
+      const count = [3,4,4,5,6,6][lv] - (week === 4 ? 1 : 0);
+      const n = focus.length ? Math.ceil(count / focus.length) : 0;
+      const removed = cfg.removed?.[day] || [];
+      const make = (name, dose, cue, objective) => {
+        const [sets, ...reps] = dose.split('x');
+        return { id: `${day}-${name}`, name, sets: Number(sets) || 3, reps: reps.join('x') || dose, rpe: Math.min(10, 5 + lv), rest: 60 + lv * 15, objective, cue, note: `${day} · Sem ${week}` };
+      };
+      const auto = focus.flatMap((f) => {
+        const list = BANK[f] || [];
+        const max = Math.max(0, list.length - n);
+        let start = Math.round((lv / 5) * max);
+        const shift = ((cfg.seedOffset || 0) + week - 1) % 2;
+        start = start + shift > max ? Math.max(0, start - shift) : start + shift;
+        return list.slice(start, start + n).map((row) => { const [name, dose, cue] = row.split('|'); return make(name, dose, cue, f); });
+      }).slice(0, Math.max(count, focus.length));
+      const own = (cfg.custom?.[day] || []).map((name) => make(name, '3x8', 'Ejercicio agregado por ti', 'Propio'));
+      return [...auto, ...own].filter((d) => !removed.includes(d.name));
+    }
+
+    const SUPABASE_URL = '';
+    const SUPABASE_KEY = '';
+
+    async function db(path, body) {
+      const headers = { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' };
+      if (SUPABASE_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SUPABASE_KEY}`;
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers });
+      if (!res.ok) throw new Error(`Error ${res.status}`);
+      const text = await res.text();
+      return text ? JSON.parse(text) : null;
+    }
+
+    function OnlineRanking({ data, setData, stats, jump }) {
+      const [rows, setRows] = useState([]);
+      const [msg, setMsg] = useState('');
+      const ready = SUPABASE_URL && SUPABASE_KEY;
+      const load = async () => {
+        try { setRows(await db('ranking?select=code,name,pos,region,jump,avg&order=avg.desc&limit=50')); }
+        catch (e) { setMsg(`No se pudo cargar: ${e.message}`); }
+      };
+      useEffect(() => { if (ready) load(); }, []);
+      const publish = async () => {
+        const id = data.social.onlineId || crypto.randomUUID();
+        const secret = data.social.onlineSecret || crypto.randomUUID();
+        setData((p) => ({ ...p, social: { ...p.social, onlineId: id, onlineSecret: secret } }));
+        try {
+          await db('rpc/publicar', { p_code: id, p_secret: secret, p_name: data.profile.name.slice(0, 24), p_pos: data.profile.position, p_region: data.profile.region || '', p_jump: jump || 0, p_avg: calcStatsAvg(stats), p_stats: stats });
+          setMsg('Publicado'); load();
+        } catch (e) { setMsg(`No se pudo publicar: ${e.message}`); }
+      };
+      const remove = async () => {
+        try { await db('rpc/borrar', { p_code: data.social.onlineId, p_secret: data.social.onlineSecret }); setMsg('Borrado del ranking'); load(); }
+        catch (e) { setMsg(`No se pudo borrar: ${e.message}`); }
+      };
+      return (
+        <div className="p-4 rounded-2xl bg-slate-900/70 border border-emerald-400/30 space-y-2">
+          <div className="font-bold text-emerald-300">Ranking en línea</div>
+          {!ready ? <div className="text-slate-400">Falta configurar la base de datos en el archivo (SUPABASE_URL y SUPABASE_KEY).</div> : <>
+            <div className="text-slate-400">Al publicar, cualquiera puede ver tu apodo, posición, región, salto y puntajes.</div>
+            <div className="flex gap-2 flex-wrap">
+              <button onClick={publish} className="px-3 py-2 rounded-xl bg-emerald-400 text-slate-950 font-black">Publicar mis stats</button>
+              <button onClick={load} className="px-3 py-2 rounded-xl border border-white/15">Actualizar</button>
+              {data.social.onlineId && <button onClick={remove} className="px-3 py-2 text-rose-300 underline">Borrarme</button>}
+            </div>
+            <div>{msg}</div>
+            {rows.map((p, i) => <div key={p.code} className={`p-2 rounded-xl space-y-1 ${p.code === data.social.onlineId ? 'bg-orange-500/20' : 'bg-slate-950'}`}>
+              <div className="flex justify-between gap-2"><b>{['🥇','🥈','🥉'][i] || `#${i + 1}`} {p.name}</b><span className="text-orange-300">Prom {p.avg}</span></div>
+              <div className="text-slate-400">{p.pos}, {p.region || 'sin región'}, {p.jump} cm</div>
+            </div>)}
+          </>}
+        </div>
+      );
+    }
+
+    function buildDynamicRoutine({ difficulty, week = 1, seedOffset = 0 }) {
+      return { difficulty, week, seedOffset };
+    }
+
+    function videoGrid(lum, edge, peak, motion, t) {
+      const g = (ok, title, detail, good, fix) => ({ ok, title, detail, how: ok ? good : fix });
+      return [
+        g(lum > 48 && lum < 232, 'Iluminación', `${Math.round(lum)}/255`, 'Mantén esta luz.', 'Graba con la luz detrás de la cámara, no detrás de ti.'),
+        g(edge >= 13, 'Nitidez', edge.toFixed(1), 'Cámara estable.', 'Usa trípode, 60 fps y limpia el lente.'),
+        g(peak >= 12, 'Explosividad visible', `pico en ${t}s`, 'Revisa en ese instante el braceo y el despegue.', 'Acelera los dos últimos pasos y sube ambos brazos.'),
+        g(motion > 0 && peak / motion >= 1.4, 'Cambio de ritmo', `${(peak / Math.max(1, motion)).toFixed(1)}x sobre el promedio`, 'Se nota la aceleración.', 'Empieza más lento y termina más rápido.')
+      ];
+    }
+
+    const idbHandle = (mode, value) => new Promise((resolve) => {
+      try {
+        const open = indexedDB.open('volleycoach', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('h');
+        open.onerror = () => resolve(null);
+        open.onsuccess = () => {
+          const store = open.result.transaction('h', mode).objectStore('h');
+          const req = mode === 'readonly' ? store.get('json') : store.put(value, 'json');
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        };
+      } catch { resolve(null); }
+    });
+    const keepHandle = (h) => idbHandle('readwrite', h);
+
+    function WeekPlanner({ cfg, onChange }) {
+      const [own, setOwn] = useState('');
+      const day = cfg.day || todayName();
+      const plan = cfg.weekPlan || DEFAULT_WEEK;
+      const focus = plan[day] || [];
+      return (
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-sky-400/30 space-y-2.5 text-xs">
+          <div className="font-bold text-sky-300">Organiza tu semana</div>
+          <div className="grid grid-cols-7 gap-1">
+            {DAYS.map((d) => <button key={d} onClick={() => onChange({ day: d })} className={`py-1.5 rounded-lg border ${d === day ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-slate-950 border-white/10'}`}><b>{d}</b><span className="block h-1 mx-2 mt-1 rounded" style={{ background: (plan[d] || []).length ? '#fb923c' : 'transparent' }} /></button>)}
+          </div>
+          <div className="text-slate-400">¿Qué quieres entrenar el {day}? Elige uno o varios. Sin selección es descanso.</div>
+          <div className="flex flex-wrap gap-1.5">
+            {Object.keys(BANK).map((f) => <button key={f} onClick={() => onChange({ weekPlan: { ...plan, [day]: focus.includes(f) ? focus.filter((x) => x !== f) : [...focus, f] } })} className={`px-2.5 py-1.5 rounded-xl border font-bold ${focus.includes(f) ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-950 border-white/10'}`}>{f}</button>)}
+          </div>
+          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const name = own.trim(); if (!name) return; onChange({ custom: { ...cfg.custom, [day]: [...new Set([...(cfg.custom?.[day] || []), name])] }, removed: { ...cfg.removed, [day]: (cfg.removed?.[day] || []).filter((x) => x !== name) } }); setOwn(''); }}>
+            <input value={own} onChange={(e) => setOwn(e.target.value)} placeholder="Agrega tu propio ejercicio" className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+            <button className="px-3 rounded-xl bg-sky-400 text-slate-950 font-black">Agregar</button>
+          </form>
+          {(cfg.removed?.[day] || []).length > 0 && <button onClick={() => onChange({ removed: { ...cfg.removed, [day]: [] } })} className="underline text-slate-400">Restaurar ejercicios quitados</button>}
+        </div>
+      );
+    }
+
+    function SmartAI({ data, setData }) {
+      const [status, setStatus] = useState('');
+      const [busy, setBusy] = useState(false);
+      const engine = useRef(null);
+      const ask = async () => {
+        const last = [...data.chat].reverse().find((m) => m.role === 'user');
+        if (!last) { setStatus('Primero envía una pregunta.'); return; }
+        if (!navigator.gpu) { setStatus('Este navegador no tiene WebGPU. Prueba Chrome o Edge actualizado.'); return; }
+        setBusy(true);
+        try {
+          if (!engine.current) {
+            const web = await import('https://esm.run/@mlc-ai/web-llm@0.2.79');
+            engine.current = await web.CreateMLCEngine('Llama-3.2-1B-Instruct-q4f32_1-MLC', { initProgressCallback: (p) => setStatus(`Descargando modelo: ${Math.round(p.progress * 100)}%`) });
+          }
+          setStatus('Pensando...');
+          const routine = buildDayDrills(data.routineConfig, data.fatigueLevel).map((d) => d.name).join(', ') || 'descanso';
+          const out = await engine.current.chat.completions.create({ max_tokens: 350, temperature: 0.5, messages: [
+            { role: 'system', content: `Eres un entrenador de voleibol. Responde en español, breve y seguro. Posición: ${data.profile.position}. Nivel: ${data.profile.level}. Fatiga: ${data.fatigueLevel}. Rutina del día: ${routine}. Si hay dolor, recomienda parar y consultar a un profesional.` },
+            { role: 'user', content: last.text }
+          ] });
+          setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'assistant', text: out.choices[0].message.content }] }));
+          setStatus('');
+        } catch (err) { setStatus(`No se pudo usar la IA avanzada: ${err.message}`); }
+        setBusy(false);
+      };
+      return <div className="flex items-center gap-2 text-[11px] text-slate-400"><button disabled={busy} onClick={ask} className="px-3 py-2 rounded-xl border border-sky-400/40 text-sky-200 font-bold disabled:opacity-40">Responder con IA avanzada</button><span>{status || 'La primera vez descarga varios cientos de MB.'}</span></div>;
+    }
+
+    function downloadJsonFile(payload, filename) {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+    }
+
+    async function writeJsonHandle(handle, payload) {
+      const writable = await handle.createWritable();
+      await writable.write(JSON.stringify(payload, null, 2));
+      await writable.close();
+    }
+
+    function normalizeImportedData(rawText) {
+      const parsed = JSON.parse(rawText);
+      const mergedCustomIdols = { ...(parsed.customIdols || {}) };
+      if (parsed.profile?.idolId) {
+        const resolved = resolveIdol(parsed.profile.idolId, mergedCustomIdols);
+        if (resolved.isFallback) mergedCustomIdols[resolved.id] = resolved;
+      }
+      const cleanSocial = { ...DEFAULT_DATA.social, ...(parsed.social || {}) };
+      cleanSocial.inviteCode = String(cleanSocial.inviteCode || DEFAULT_DATA.social.inviteCode).toUpperCase();
+      cleanSocial.worldEntries = (cleanSocial.worldEntries || []).filter((x) => !isPhantomEntry(x) && !isAccountDeletedGlobal(x?.code));
+      cleanSocial.friends = (cleanSocial.friends || []).filter((x) => !isPhantomEntry(x) && !isAccountDeletedGlobal(x?.code));
+      const jumps = Array.isArray(parsed.jumps) && parsed.jumps.length ? parsed.jumps : readJumpsVault();
+      if (jumps.length) writeJumpsVault(jumps);
+      const mergedProfile = { ...DEFAULT_DATA.profile, ...(parsed.profile || {}) };
+      const playerStats = normalizeStatsObject(parsed.playerStats, mergedProfile.position);
+      return {
+        profile: mergedProfile,
+        playerStats,
+        monthlyTests: Array.isArray(parsed.monthlyTests) ? parsed.monthlyTests : [],
+        customIdols: mergedCustomIdols,
+        routineConfig: { ...DEFAULT_DATA.routineConfig, ...(parsed.routineConfig || {}) },
+        social: cleanSocial,
+        videoAnalyses: Array.isArray(parsed.videoAnalyses) ? parsed.videoAnalyses : [],
+        fatigueLevel: parsed.fatigueLevel || 'Medio',
+        jumps,
+        logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+        chat: Array.isArray(parsed.chat) && parsed.chat.length ? parsed.chat : DEFAULT_DATA.chat
+      };
+    }
+
+    function generateLocalCoachReply(prompt, data, idol) {
+      const raw = prompt.trim();
+      const q = raw.toLowerCase();
+      const diff = data.routineConfig?.difficulty || 'Medio';
+      const week = data.routineConfig?.week || 1;
+      const pos = data.profile?.position || 'Central';
+      const fatigue = data.fatigueLevel || 'Medio';
+      const drills = buildDayDrills(data.routineConfig, fatigue);
+
+      if (/^(hola|buenas|hey|qué tal|que tal|wena|holi)\b/i.test(q) && q.length <= 24) {
+        return `¡Hola! Todo bien por acá. Hoy estás configurado como ${pos}, semana ${week} (${diff}) y fatiga ${fatigue}. Si quieres, dime qué quieres trabajar hoy (salto, bloqueo, recepción o pedir tu rutina).`;
+      }
+      if (q.includes('rutina') || q.includes('set') || q.includes('reconstru') || q.includes('semana')) {
+        const lines = drills.map((d) => `• ${d.name}: ${d.sets}×${d.reps} (RPE ${d.rpe}, ${d.rest}s)`).join('\n');
+        return `Rutina mensual · Semana ${week} (${diff} · ${idol.name}):\n${lines || 'Usa Organiza tu semana o Rotar IA en Rutina.'}`;
+      }
+      if (q.includes('salto') || q.includes('vertical') || q.includes('test')) {
+        const avg = calcStatsAvg(data.playerStats);
+        const lastJump = data.jumps?.[0]?.cm;
+        return `Promedio 6 stats: ${avg}${lastJump ? ` · Último salto: ${lastJump} cm (${jumpToScore100(lastJump)}% de ${MAX_HUMAN_JUMP_CM} cm)` : ''} · Tests mensuales: ${(data.monthlyTests || []).length}.`;
+      }
+      return `En modo ${diff} (Sem ${week}, fatiga ${fatigue}) para ${pos}: enfócate en calidad de contacto y descanso real entre series. Si quieres que arme un bloque específico, dime cuál.`;
+    }
+
+    async function analyzeVideoFrameByFrame(videoEl, canvasEl, sampleCount = 18, onProgress = null) {
+      if (!videoEl || !canvasEl || !videoEl.videoWidth) {
+        return { score: 0, verdict: 'Sin video', frames: [], errors: [], improvements: ['Sube un video para analizar fotograma por fotograma.'] };
+      }
+      const duration = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 1;
+      const w = Math.min(videoEl.videoWidth, 240);
+      const h = Math.max(1, Math.round((w / videoEl.videoWidth) * videoEl.videoHeight));
+      canvasEl.width = w; canvasEl.height = h;
+      const ctx = canvasEl.getContext('2d');
+      const prevTime = videoEl.currentTime;
+      const wasPaused = videoEl.paused;
+      videoEl.pause();
+      const seekTo = (t) => new Promise((resolve) => {
+        const target = Math.max(0, Math.min(duration, t));
+        if (Math.abs(videoEl.currentTime - target) < 0.02) { resolve(); return; }
+        const onSeeked = () => { videoEl.removeEventListener('seeked', onSeeked); resolve(); };
+        videoEl.addEventListener('seeked', onSeeked);
+        videoEl.currentTime = target;
+        setTimeout(resolve, 260);
+      });
+      const frames = [];
+      let prevGray = null, sumLum = 0, sumEdge = 0, sumMotion = 0, peakIdx = 0, peakMotion = -1;
+      const totalSteps = Math.max(6, Math.min(36, Number(sampleCount) || 18));
+      for (let i = 0; i < totalSteps; i++) {
+        const t = totalSteps === 1 ? 0 : (i / (totalSteps - 1)) * Math.max(0.05, duration - 0.05);
+        await seekTo(t);
+        ctx.drawImage(videoEl, 0, 0, w, h);
+        const img = ctx.getImageData(0, 0, w, h).data;
+        const gray = new Float32Array(w * h);
+        let lumAcc = 0, edgeAcc = 0, motionAcc = 0;
+        for (let p = 0, g = 0; p < img.length; p += 4, g++) {
+          const lum = 0.299 * img[p] + 0.587 * img[p + 1] + 0.114 * img[p + 2];
+          gray[g] = lum; lumAcc += lum;
+          if (g % w > 0) edgeAcc += Math.abs(lum - gray[g - 1]);
+          if (prevGray) motionAcc += Math.abs(lum - prevGray[g]);
+        }
+        const avgLum = lumAcc / Math.max(1, gray.length);
+        const edgeEnergy = edgeAcc / Math.max(1, gray.length);
+        const motionEnergy = prevGray ? motionAcc / Math.max(1, gray.length) : 0;
+        if (motionEnergy > peakMotion) { peakMotion = motionEnergy; peakIdx = i; }
+        sumLum += avgLum; sumEdge += edgeEnergy; sumMotion += motionEnergy; prevGray = gray;
+        const thumb = (i === 0 || i === peakIdx || i === totalSteps - 1 || i % Math.max(1, Math.floor(totalSteps / 6)) === 0) ? canvasEl.toDataURL('image/jpeg', 0.55) : null;
+        frames.push({ idx: i + 1, time: Number(t.toFixed(2)), lum: Math.round(avgLum), edge: Number(edgeEnergy.toFixed(1)), motion: Number(motionEnergy.toFixed(1)), thumb });
+        if (onProgress) onProgress(Math.round(((i + 1) / totalSteps) * 100));
+      }
+      await seekTo(prevTime);
+      if (!wasPaused) { try { await videoEl.play(); } catch {} }
+      const meanLum = sumLum / frames.length;
+      const meanEdge = sumEdge / frames.length;
+      const meanMotion = sumMotion / Math.max(1, frames.length - 1);
+      const lightOk = meanLum > 48 && meanLum < 232;
+      const score = Math.max(25, Math.min(98, Math.round((lightOk ? 32 : 16) + Math.min(36, meanEdge * 1.15) + Math.min(28, meanMotion * 1.25))));
+      const peakFrame = frames[peakIdx] || frames[0];
+      const errors = [];
+      const improvements = [];
+      if (!lightOk) { errors.push(`Luz promedio fuera de rango (${Math.round(meanLum)}/255).`); improvements.push('Mejora la iluminación frontal del gimnasio.'); }
+      if (meanEdge < 13) { errors.push(`Nitidez media baja (${meanEdge.toFixed(1)}).`); improvements.push('Graba en 60 fps y estabiliza la cámara.'); }
+      if (peakMotion < 12) { errors.push(`Pico de movimiento bajo (${peakMotion.toFixed(1)} en t=${peakFrame?.time || 0}s).`); improvements.push('Aumenta velocidad del último paso y coordina braceo.'); }
+      if (!errors.length) { errors.push(`Pico en t=${peakFrame?.time || 0}s; revisar estabilidad en la caída.`); improvements.push('Mantén el core firme al aterrizar.'); }
+      return {
+        grid: videoGrid(meanLum, meanEdge, peakMotion, meanMotion, peakFrame?.time || 0), score, verdict: `Análisis cuadro a cuadro · Pico en ${peakFrame?.time || 0}s`,
+        duration: Number(duration.toFixed(2)), sampleCount: frames.length, peakTime: peakFrame?.time || 0,
+        meanLum: Math.round(meanLum), meanEdge: Number(meanEdge.toFixed(1)), meanMotion: Number(meanMotion.toFixed(1)),
+        frames, errors, improvements, dataUrl: peakFrame?.thumb || frames[0]?.thumb || null
+      };
+    }
+
+    function HexRadar({ userStats, idolStats, userLabel = 'Tú', idolLabel = 'Ídolo' }) {
+      const size = 250, cx = size / 2, cy = size / 2, maxR = 86;
+      const pointAt = (index, value) => {
+        const angle = (-90 + index * 60) * (Math.PI / 180);
+        const r = (Math.max(0, Math.min(100, value)) / 100) * maxR;
+        return [cx + Math.cos(angle) * r, cy + Math.sin(angle) * r];
+      };
+      const polyPoints = (statsObj) => RADAR_AXES.map((ax, i) => pointAt(i, statsObj?.[ax.key] ?? 50).join(',')).join(' ');
+      return (
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-white/10 flex flex-col items-center space-y-2">
+          <div className="w-full flex items-center justify-between text-[11px]">
+            <span className="font-bold text-white">Radar Hexagonal (6 stats · ref 133 cm)</span>
+            <div className="flex items-center gap-3">
+              <span className="text-orange-300">■ {userLabel}</span>
+              <span className="text-sky-300">■ {idolLabel}</span>
+            </div>
+          </div>
+          <svg viewBox={`0 0 ${size} ${size}`} className="w-full max-w-[270px] overflow-visible">
+            {[25, 50, 75, 100].map((ring) => <polygon key={ring} points={polyPoints(Object.fromEntries(RADAR_AXES.map((a) => [a.key, ring])))} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />)}
+            {RADAR_AXES.map((ax, i) => {
+              const [x2, y2] = pointAt(i, 100); const [lx, ly] = pointAt(i, 122);
+              return <g key={ax.key}><line x1={cx} y1={cy} x2={x2} y2={y2} stroke="rgba(255,255,255,0.12)" strokeWidth="1" /><text x={lx} y={ly} textAnchor="middle" dominantBaseline="central" fill="#cbd5e1" fontSize="9.5" fontWeight="700">{ax.label}</text></g>;
+            })}
+            <polygon points={polyPoints(idolStats)} fill="rgba(56, 189, 248, 0.16)" stroke="#38bdf8" strokeWidth="1.8" />
+            <polygon points={polyPoints(userStats)} fill="rgba(249, 115, 22, 0.28)" stroke="#fb923c" strokeWidth="2.2" />
+          </svg>
+        </div>
+      );
+    }
+
+    function JumpHistoryChart({ jumps }) {
+      const series = [...(jumps || [])].slice(0, 12).reverse();
+      if (!series.length) return <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-white/10 text-[11px] text-slate-400">Aún no hay gráfica guardada de saltos.</div>;
+      const vals = series.map((j) => Number(j.cm) || 0);
+      const minV = Math.max(0, Math.min(...vals) - 5), maxV = Math.max(MAX_HUMAN_JUMP_CM, ...vals) + 5, span = Math.max(1, maxV - minV);
+      const w = 320, h = 96;
+      const pts = series.map((j, idx) => `${(series.length === 1 ? w / 2 : (idx / (series.length - 1)) * (w - 28) + 14).toFixed(1)},${(h - 16 - (((Number(j.cm) || 0) - minV) / span) * (h - 30)).toFixed(1)}`);
+      return (
+        <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-white/10 space-y-1.5">
+          <div className="flex justify-between text-[10px] text-slate-400"><span>Gráfica guardada (ref {MAX_HUMAN_JUMP_CM} cm)</span><span className="text-orange-300 font-bold">Actual: {series[series.length - 1].cm} cm ({jumpToScore100(series[series.length - 1].cm)}%)</span></div>
+          <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-24">
+            <polyline fill="none" stroke="#fb923c" strokeWidth="2.4" points={pts.join(' ')} />
+            {series.map((j, idx) => { const [x, y] = pts[idx].split(',').map(Number); return <circle key={j.id || idx} cx={x} cy={y} r={idx === series.length - 1 ? 4.5 : 3} fill={idx === series.length - 1 ? '#f97316' : '#38bdf8'} />; })}
+          </svg>
+        </div>
+      );
+    }
+
+    const DEFAULT_DATA = {
+      profile: { name: '', gender: 'Masculino', position: 'Central', level: 'Principiante', goal: 'Salto vertical y bloqueo', idolId: 'simon', equipment: ['Balón de vóley', 'Solo peso corporal'], city: 'Calama', region: 'Antofagasta', country: 'Chile' },
+      playerStats: defaultStatsForPosition('Central'),
+      monthlyTests: [],
+      customIdols: {},
+      routineConfig: { difficulty: 'Medio', week: 1, seedOffset: 0, generatedDrills: [{ id: 'd1', name: 'Aproximación + freno elástico', sets: 3, reps: '5 saltos', rpe: 7, rest: 90, objective: 'Transferencia de carrera', cue: 'Penúltimo paso largo de freno y braceo limpio.', note: 'Sem 1' }], summary: 'Rutina mensual lista.' },
+      social: { inviteCode: 'VC-CHILE-01', friends: [], worldEntries: [], mentorRequests: [], blockedUsers: [], reportedUsers: [], acceptedSenders: [], seenMessageIds: [], strikes: 0, moderationLog: [] },
+      videoAnalyses: [], fatigueLevel: 'Medio', jumps: [], logs: [], chat: [{ id: 1, role: 'assistant', text: '¡Hola! Soy VolleyCoach IA.' }]
+    };
+
+    class ErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      render() {
+        if (this.state.error) return <div className="max-w-xl mx-auto my-10 p-6 rounded-2xl bg-rose-950/80 border border-rose-400/40 text-rose-100 text-xs">{String(this.state.error.message || this.state.error)}</div>;
+        return this.props.children;
+      }
+    }
+
+    function App() {
+      const [screen, setScreen] = useState(() => {
+        try { return JSON.parse(safeStorageGet(STORAGE_KEY) || '{}')?.profile?.name ? 'app' : 'auth'; } catch { return 'auth'; }
+      });
+      const [activeTab, setActiveTab] = useState('profile');
+      const [data, setData] = useState(() => {
+        try {
+          const raw = safeStorageGet(STORAGE_KEY);
+          if (!raw) return { ...DEFAULT_DATA, jumps: readJumpsVault() };
+          return normalizeImportedData(raw);
+        } catch { return { ...DEFAULT_DATA, jumps: readJumpsVault() }; }
+      });
+      const [regForm, setRegForm] = useState(DEFAULT_DATA.profile);
+      const [toast, setToast] = useState('Auto-guardado activo');
+      const [liveBanner, setLiveBanner] = useState('');
+      const [authError, setAuthError] = useState('');
+      const [linkedFileName, setLinkedFileName] = useState('');
+      const [restSeconds, setRestSeconds] = useState(90);
+      const [restRunning, setRestRunning] = useState(false);
+      const [completedDrillIds, setCompletedDrillIds] = useState([]);
+      const [jumpInput, setJumpInput] = useState('');
+      const [testLabel, setTestLabel] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      });
+      const [testDraft, setTestDraft] = useState(() => {
+        const base = defaultStatsForPosition('Central');
+        return { jump: String(base.jump), block: String(base.block), spike: String(base.spike), receive: String(base.receive), defense: String(base.defense), serve: String(base.serve), jumpCm: '' };
+      });
+      const [testTrials, setTestTrials] = useState({
+        jumpCm: '',
+        blockHits: '', blockTotal: '10',
+        spikeHits: '', spikeTotal: '15',
+        receiveGood: '', receiveTotal: '15',
+        defenseSaves: '', defenseTotal: '15',
+        serveIn: '', serveTotal: '15'
+      });
+      const [idolSearch, setIdolSearch] = useState('');
+      const [aiLookupName, setAiLookupName] = useState('');
+      const [newIdol, setNewIdol] = useState({ name: '', country: '', position: 'Receptor exterior', heightCm: '', spikeCm: '' });
+      const [growthStep, setGrowthStep] = useState(100);
+      const [invitePasteInput, setInvitePasteInput] = useState('');
+      const [worldScope, setWorldScope] = useState('pais');
+      const [rankingSortBy, setRankingSortBy] = useState('avg');
+      const [selectedTargetPlayerKey, setSelectedTargetPlayerKey] = useState('');
+      const [requestNote, setRequestNote] = useState('¿Me compartes tu rutina de salto y bloqueo?');
+      const [chatPeerCode, setChatPeerCode] = useState('');
+      const [peerChatInput, setPeerChatInput] = useState('');
+      const [chatFilterText, setChatFilterText] = useState('');
+      const [lastRankingSync, setLastRankingSync] = useState(() => new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }));
+      const [busTick, setBusTick] = useState(0);
+      const [videoUrl, setVideoUrl] = useState('');
+      const [videoName, setVideoName] = useState('');
+      const [frameSamples, setFrameSamples] = useState(18);
+      const [analyzingVideo, setAnalyzingVideo] = useState(false);
+      const [videoProgress, setVideoProgress] = useState(0);
+      const [aiVideoReport, setAiVideoReport] = useState(null);
+      const [chatInput, setChatInput] = useState('');
+
+      const loginFileRef = useRef(null);
+      const idolsFileRef = useRef(null);
+      const fileHandleRef = useRef(null);
+      const saveTimerRef = useRef(null);
+      const videoRef = useRef(null);
+      const canvasRef = useRef(null);
+      const channelRef = useRef(null);
+      const threadEndRef = useRef(null);
+      const dataRef = useRef(data);
+      const activeTabRef = useRef(activeTab);
+
+      useEffect(() => { dataRef.current = data; }, [data]);
+      useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+
+      useEffect(() => {
+        const currentStats = normalizeStatsObject(data.playerStats, data.profile.position);
+        const latestJump = data.jumps?.[0]?.cm ? String(data.jumps[0].cm) : '';
+        setTestDraft({
+          jump: String(currentStats.jump),
+          block: String(currentStats.block),
+          spike: String(currentStats.spike),
+          receive: String(currentStats.receive),
+          defense: String(currentStats.defense),
+          serve: String(currentStats.serve),
+          jumpCm: latestJump
+        });
+      }, [data.playerStats, data.profile.position, data.jumps?.length]);
+
+      const applyFieldTrialsToDraft = (silent = false) => {
+        const computed = scoreFieldTestToStats(testTrials, data.profile.position);
+        setTestDraft((prev) => ({
+          ...prev,
+          jump: String(computed.jump),
+          block: String(computed.block),
+          spike: String(computed.spike),
+          receive: String(computed.receive),
+          defense: String(computed.defense),
+          serve: String(computed.serve),
+          jumpCm: testTrials.jumpCm || prev.jumpCm
+        }));
+        if (!silent) notify('Stats calculadas desde pruebas de campo');
+        return computed;
+      };
+
+      const purgeDeletedAccountsFromData = (currentData) => {
+        const deletedMap = readDeletedAccountsMap();
+        const blockedNow = new Set((currentData?.social?.blockedUsers || []).map((x) => String(x).toUpperCase()));
+        const isDeleted = (code) => {
+          const c = String(code || '').toUpperCase();
+          return !c || Boolean(deletedMap[c]) || blockedNow.has(c);
+        };
+        const nextFriends = (currentData?.social?.friends || []).filter((f) => !isPhantomEntry(f) && !isDeleted(f?.code));
+        const nextWorld = (currentData?.social?.worldEntries || []).filter((w) => !isPhantomEntry(w) && !isDeleted(w?.code));
+        const nextAccepted = (currentData?.social?.acceptedSenders || []).filter((c) => !isDeleted(c));
+        return {
+          ...currentData,
+          social: {
+            ...currentData.social,
+            friends: nextFriends,
+            worldEntries: nextWorld,
+            acceptedSenders: nextAccepted
+          }
+        };
+      };
+
+      const syncMutualFriendsFromBus = (currentData) => {
+        const cleaned = purgeDeletedAccountsFromData(currentData);
+        const myCodeNow = String(cleaned?.social?.inviteCode || 'VC-CHILE-01').toUpperCase();
+        const blockedNow = new Set((cleaned?.social?.blockedUsers || []).map((x) => String(x).toUpperCase()));
+        const busFriends = getBusFriendsForCode(myCodeNow).filter((f) => !blockedNow.has(String(f.code).toUpperCase()));
+        const existingMap = new Map();
+        (cleaned.social?.friends || []).forEach((f) => {
+          const c = String(f.code || '').toUpperCase();
+          if (c && !blockedNow.has(c) && !isAccountDeletedGlobal(c) && !isPhantomEntry(f)) existingMap.set(c, f);
+        });
+        busFriends.forEach((bf) => {
+          const c = String(bf.code).toUpperCase();
+          existingMap.set(c, { ...(existingMap.get(c) || {}), ...bf });
+        });
+        const nextAccepted = Array.from(new Set([
+          ...(cleaned.social?.acceptedSenders || []).map((c) => String(c).toUpperCase()),
+          ...busFriends.map((bf) => String(bf.code).toUpperCase())
+        ])).filter((c) => !blockedNow.has(c) && !isAccountDeletedGlobal(c));
+        return { ...cleaned, social: { ...cleaned.social, friends: Array.from(existingMap.values()), acceptedSenders: nextAccepted } };
+      };
+
+      useEffect(() => {
+        purgeBusPhantoms();
+        const root = document.getElementById('root');
+        if (root) root.dataset.mounted = '1';
+        setData((prev) => syncMutualFriendsFromBus(prev));
+
+        const handleStorage = (ev) => {
+          if (ev.key === SHARED_BUS_KEY || ev.key === DELETED_ACCOUNTS_KEY) {
+            purgeBusPhantoms();
+            setData((prev) => syncMutualFriendsFromBus(prev));
+            setBusTick((t) => t + 1);
+          }
+        };
+        window.addEventListener('storage', handleStorage);
+
+        if ('BroadcastChannel' in window) {
+          const ch = new BroadcastChannel('volleycoach_bus_v18');
+          ch.onmessage = (ev) => {
+            purgeBusPhantoms();
+            const myCodeNow = String(dataRef.current?.social?.inviteCode || 'VC-CHILE-01').toUpperCase();
+            if (ev?.data?.type === 'account_deleted') {
+              const deletedCode = String(ev.data.deletedCode || '').toUpperCase();
+              if (deletedCode) {
+                markAccountDeletedGlobal(deletedCode);
+                removeProfileFromBus(deletedCode);
+                setData((prev) => syncMutualFriendsFromBus(prev));
+                if (chatPeerCode === deletedCode) setChatPeerCode('');
+                setLiveBanner(`Cuenta ${deletedCode} eliminada · datos removidos`);
+              }
+            } else if (ev?.data?.type === 'friendship_remove') {
+              const targetCode = String(ev.data.targetCode || '').toUpperCase();
+              const actorCode = String(ev.data.actorCode || '').toUpperCase();
+              if (targetCode === myCodeNow && actorCode) {
+                setData((prev) => ({
+                  ...prev,
+                  social: {
+                    ...prev.social,
+                    friends: (prev.social?.friends || []).filter((f) => String(f.code || '').toUpperCase() !== actorCode),
+                    acceptedSenders: (prev.social?.acceptedSenders || []).filter((c) => String(c).toUpperCase() !== actorCode)
+                  }
+                }));
+              }
+            } else {
+              setData((prev) => syncMutualFriendsFromBus(prev));
+            }
+            setBusTick((t) => t + 1);
+            if (ev?.data?.type === 'msg' && String(ev?.data?.toCode || '').toUpperCase() === myCodeNow && activeTabRef.current !== 'social') {
+              setLiveBanner(`Nuevo mensaje de ${ev.data.fromName || ev.data.fromCode}`);
+            }
+          };
+          channelRef.current = ch;
+          return () => { window.removeEventListener('storage', handleStorage); ch.close(); };
+        }
+        return () => window.removeEventListener('storage', handleStorage);
+      }, []);
+
+      useEffect(() => {
+        if (screen !== 'app') return;
+        const timer = setInterval(() => {
+          purgeBusPhantoms();
+          publishProfileToBus(dataRef.current);
+          setData((prev) => syncMutualFriendsFromBus(prev));
+          setLastRankingSync(new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }));
+          setBusTick((t) => t + 1);
+        }, RANKING_SYNC_INTERVAL_MS);
+        return () => clearInterval(timer);
+      }, [screen]);
+
+      useEffect(() => {
+        if (data.jumps?.length) writeJumpsVault(data.jumps);
+        if (screen !== 'app') return;
+        safeStorageSet(STORAGE_KEY, JSON.stringify(data));
+        if (fileHandleRef.current) keepHandle(fileHandleRef.current);
+        publishProfileToBus(data);
+        channelRef.current?.postMessage?.({ type: 'sync', code: String(data.social?.inviteCode || '').toUpperCase() });
+        if (fileHandleRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = setTimeout(async () => {
+            try { await writeJsonHandle(fileHandleRef.current, data); setToast(`Auto-guardado: ${fileHandleRef.current.name}`); } catch {}
+          }, 350);
+        }
+      }, [data, screen]);
+
+      useEffect(() => {
+        if (!restRunning) return;
+        const id = setInterval(() => {
+          setRestSeconds((prev) => {
+            if (prev <= 1) { setRestRunning(false); setToast('¡Descanso terminado!'); return 0; }
+            return prev - 1;
+          });
+        }, 1000);
+        return () => clearInterval(id);
+      }, [restRunning]);
+
+      const notify = (msg) => setToast(msg);
+      const currentJump = data.jumps.length ? Number(data.jumps[0].cm) : null;
+      const currentIdol = resolveIdol(data.profile.idolId, data.customIdols);
+      const allIdolsList = Object.values({ ...BASE_IDOLS, ...(data.customIdols || {}) });
+      const filteredIdols = allIdolsList.filter((item) => {
+        const term = idolSearch.trim().toLowerCase();
+        if (!term) return true;
+        return [item.name, item.country, item.region, item.position].some((v) => String(v || '').toLowerCase().includes(term));
+      });
+
+      const myCode = String(data.social?.inviteCode || 'VC-CHILE-01').toUpperCase();
+      const myKey = canonicalPlayerKey({ code: myCode, name: data.profile.name || 'Tú' });
+      const blockedSet = new Set((data.social?.blockedUsers || []).map((x) => String(x).toUpperCase()));
+      const acceptedSet = new Set((data.social?.acceptedSenders || []).map((x) => String(x).toUpperCase()));
+      const seenSet = new Set(data.social?.seenMessageIds || []);
+
+      const bus = readSharedBus();
+      const busMutualFriends = getBusFriendsForCode(myCode);
+      const knownRosterCodes = new Set([
+        myCode,
+        ...(data.social?.friends || []).map((f) => String(f.code || '').toUpperCase()),
+        ...busMutualFriends.map((f) => String(f.code || '').toUpperCase()),
+        ...(data.social?.acceptedSenders || []).map((c) => String(c).toUpperCase()),
+        ...Object.keys(bus.profiles || {}).map((c) => String(c).toUpperCase())
+      ]);
+
+      const incomingMessages = bus.messages.filter(
+        (m) => String(m.toCode || '').toUpperCase() === myCode && !blockedSet.has(String(m.fromCode || '').toUpperCase()) && !isAccountDeletedGlobal(m.fromCode) && !isPhantomEntry({ code: m.fromCode, name: m.fromName })
+      );
+      const unreadCount = incomingMessages.filter((m) => !seenSet.has(m.id)).length;
+      const unreadByPeer = incomingMessages.reduce((acc, m) => {
+        if (!seenSet.has(m.id)) {
+          const k = String(m.fromCode || '').toUpperCase();
+          acc[k] = (acc[k] || 0) + 1;
+        }
+        return acc;
+      }, {});
+
+      const markAllSeen = () => {
+        setLiveBanner('');
+        if (!incomingMessages.length) return;
+        setData((p) => ({ ...p, social: { ...p.social, seenMessageIds: Array.from(new Set([...(p.social?.seenMessageIds || []), ...incomingMessages.map((m) => m.id)])) } }));
+      };
+
+      const markPeerSeen = (peerCode) => {
+        const cleanPeer = String(peerCode || '').toUpperCase();
+        const ids = incomingMessages.filter((m) => String(m.fromCode || '').toUpperCase() === cleanPeer).map((m) => m.id);
+        if (!ids.length) return;
+        setData((p) => ({ ...p, social: { ...p.social, seenMessageIds: Array.from(new Set([...(p.social?.seenMessageIds || []), ...ids])) } }));
+      };
+
+      const pruneUnmatchedEntries = (silent = false) => {
+        const currentBus = readSharedBus();
+        const validBusCodes = new Set(Object.keys(currentBus.profiles || {}).map((c) => String(c).toUpperCase()));
+        setData((p) => {
+          const keptFriends = (p.social?.friends || []).filter((f) => {
+            const c = String(f.code || '').toUpperCase();
+            return !isPhantomEntry(f) && !isAccountDeletedGlobal(c) && (validBusCodes.has(c) || acceptedSet.has(c));
+          });
+          const keptWorld = (p.social?.worldEntries || []).filter((w) => matchesKnownRoster(w, validBusCodes, currentBus.profiles));
+          return syncMutualFriendsFromBus({ ...p, social: { ...p.social, friends: keptFriends, worldEntries: keptWorld } });
+        });
+        if (!silent) notify('Limpiados jugadores sin coincidencia o eliminados');
+      };
+
+      const acceptIncomingRequest = (msg) => {
+        const senderCode = String(msg.fromCode || '').toUpperCase();
+        if (isAccountDeletedGlobal(senderCode)) { notify('Esa cuenta fue eliminada'); return; }
+        const profileFromBus = bus.profiles[senderCode] || { code: senderCode, name: msg.fromName || senderCode, pos: 'Central', jump: 0, stats: null, city: '', region: '', country: '' };
+        setMutualFriendshipInBus(myCode, senderCode, true);
+        markBusMessageAccepted(msg.id);
+        sendBusMessage(myCode, data.profile.name || 'Jugador', senderCode, `${data.profile.name || 'Jugador'} aceptó tu solicitud. ¡Ya son amigos!`, 'friendship');
+        channelRef.current?.postMessage?.({ type: 'friendship', actorCode: myCode, targetCode: senderCode, fromCode: myCode, fromName: data.profile.name || 'Jugador', toCode: senderCode });
+        setData((p) => ({
+          ...p,
+          social: {
+            ...p.social,
+            acceptedSenders: Array.from(new Set([...(p.social?.acceptedSenders || []), senderCode])),
+            seenMessageIds: Array.from(new Set([...(p.social?.seenMessageIds || []), msg.id])),
+            friends: isPhantomEntry(profileFromBus) ? (p.social?.friends || []) : [{ id: `fr-${senderCode}`, code: senderCode, name: profileFromBus.name, pos: profileFromBus.pos || 'Central', jump: Number(profileFromBus.jump) || 0, stats: profileFromBus.stats || null, city: profileFromBus.city || '', region: profileFromBus.region || '', country: profileFromBus.country || '' }, ...(p.social?.friends || []).filter((f) => String(f.code || '').toUpperCase() !== senderCode)]
+          }
+        }));
+        setChatPeerCode(senderCode); setBusTick((t) => t + 1); notify(`Amistad recíproca activada con ${profileFromBus.name}`);
+      };
+
+      const rejectIncomingRequest = (msg) => {
+        const senderCode = String(msg.fromCode || '').toUpperCase();
+        const nextBus = readSharedBus();
+        nextBus.messages = nextBus.messages.filter((m) => m.id !== msg.id);
+        writeSharedBus(nextBus);
+        setData((p) => ({ ...p, social: { ...p.social, seenMessageIds: Array.from(new Set([...(p.social?.seenMessageIds || []), msg.id])), friends: (p.social?.friends || []).filter((f) => String(f.code || '').toUpperCase() !== senderCode) } }));
+        if (chatPeerCode === senderCode) setChatPeerCode('');
+        setBusTick((t) => t + 1); notify(`Solicitud rechazada de ${msg.fromName || senderCode}`);
+      };
+
+      const removeFriend = (code, name) => {
+        const cleanCode = String(code || '').toUpperCase();
+        setMutualFriendshipInBus(myCode, cleanCode, false);
+        channelRef.current?.postMessage?.({ type: 'friendship_remove', actorCode: myCode, targetCode: cleanCode });
+        setData((p) => ({ ...p, social: { ...p.social, friends: (p.social?.friends || []).filter((f) => String(f.code || f.name).toUpperCase() !== cleanCode), acceptedSenders: (p.social?.acceptedSenders || []).filter((c) => String(c).toUpperCase() !== cleanCode) } }));
+        if (chatPeerCode === cleanCode) setChatPeerCode('');
+        setBusTick((t) => t + 1); notify(`Amigo eliminado (recíproco): ${name || cleanCode}`);
+      };
+
+      const reportAndBlockUser = (code, name, reason = 'Reporte de usuario') => {
+        const cleanCode = String(code || name || '').toUpperCase();
+        if (!cleanCode) return;
+        setMutualFriendshipInBus(myCode, cleanCode, false);
+        channelRef.current?.postMessage?.({ type: 'friendship_remove', actorCode: myCode, targetCode: cleanCode });
+        const nowStr = new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+        setData((p) => ({ ...p, social: { ...p.social, blockedUsers: Array.from(new Set([...(p.social?.blockedUsers || []), cleanCode])), acceptedSenders: (p.social?.acceptedSenders || []).filter((c) => String(c).toUpperCase() !== cleanCode), reportedUsers: [{ id: Date.now(), code: cleanCode, name: name || cleanCode, reason, time: nowStr }, ...(p.social?.reportedUsers || [])].slice(0, 30), friends: (p.social?.friends || []).filter((f) => String(f.code || f.name).toUpperCase() !== cleanCode), mentorRequests: (p.social?.mentorRequests || []).filter((r) => String(r.toCode || r.toName).toUpperCase() !== cleanCode) } }));
+        if (chatPeerCode === cleanCode) setChatPeerCode('');
+        notify(`Reportado y bloqueado: ${name || cleanCode}`);
+      };
+
+      const deleteAccount = (wipeBus = false) => {
+        if (!window.confirm('¿Eliminar tu cuenta y borrar tus datos de Gzone / rankings / otros dispositivos?')) return;
+        const deletedCode = myCode;
+        removeProfileFromBus(deletedCode);
+        if (wipeBus) safeStorageRemove(SHARED_BUS_KEY);
+        safeStorageRemove(STORAGE_KEY);
+        safeStorageRemove(JUMPS_VAULT_KEY);
+        channelRef.current?.postMessage?.({ type: 'account_deleted', deletedCode, actorCode: deletedCode });
+        fileHandleRef.current = null; setLinkedFileName(''); keepHandle(null);
+        setData({ ...DEFAULT_DATA, jumps: [] }); setRegForm(DEFAULT_DATA.profile);
+        setBusTick((t) => t + 1); setScreen('auth'); notify('Cuenta y datos eliminados');
+      };
+
+      const handleRegisterSubmit = async (e) => {
+        e.preventDefault();
+        const trimmedName = regForm.name.trim();
+        if (!trimmedName) { setAuthError('Ingresa tu nombre para crear y anclar tu JSON.'); return; }
+        const resolved = resolveIdol(regForm.idolId, data.customIdols);
+        const customIdols = resolved.isFallback ? { ...(data.customIdols || {}), [resolved.id]: resolved } : (data.customIdols || {});
+        const vaultJumps = readJumpsVault();
+        const initialRoutine = buildDynamicRoutine({ profile: { ...regForm, name: trimmedName }, fatigueLevel: 'Bajo', difficulty: 'Neutro', week: 1, idol: resolved, currentJump: vaultJumps[0]?.cm || null });
+        const code = `VC-${trimmedName.toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 6) || 'PLAYER'}`;
+        const deletedMap = readDeletedAccountsMap();
+        if (deletedMap[code]) {
+          delete deletedMap[code];
+          safeStorageSet(DELETED_ACCOUNTS_KEY, JSON.stringify(deletedMap));
+        }
+        const newData = { ...DEFAULT_DATA, jumps: vaultJumps, playerStats: defaultStatsForPosition(regForm.position), profile: { ...regForm, name: trimmedName, idolId: resolved.id }, customIdols, routineConfig: initialRoutine, fatigueLevel: 'Bajo', social: { ...DEFAULT_DATA.social, inviteCode: code } };
+        const suggestedName = `volleycoach-${trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'perfil'}.json`;
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({ suggestedName, types: [{ description: 'Archivo JSON', accept: { 'application/json': ['.json'] } }] });
+            await writeJsonHandle(handle, newData);
+            fileHandleRef.current = handle; setLinkedFileName(handle.name || suggestedName);
+          } catch (err) {
+            if (err?.name === 'AbortError') { setAuthError('Cancelaste la creación del JSON.'); return; }
+            downloadJsonFile(newData, suggestedName);
+          }
+        } else { downloadJsonFile(newData, suggestedName); }
+        const synced = syncMutualFriendsFromBus(newData);
+        setData(synced); safeStorageSet(STORAGE_KEY, JSON.stringify(synced)); publishProfileToBus(synced);
+        setAuthError(''); setScreen('app');
+      };
+
+      const handleLoginWithFilePicker = async () => {
+        setAuthError('');
+        if (window.showOpenFilePicker) {
+          try {
+            const [handle] = await window.showOpenFilePicker({ multiple: false, types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }] });
+            const file = await handle.getFile();
+            const merged = syncMutualFriendsFromBus(normalizeImportedData(await file.text()));
+            fileHandleRef.current = handle; setLinkedFileName(handle.name || file.name);
+            setData(merged); safeStorageSet(STORAGE_KEY, JSON.stringify(merged)); setScreen('app');
+            return;
+          } catch (err) { if (err?.name === 'AbortError') return; }
+        }
+        loginFileRef.current?.click();
+      };
+
+      const handleImportJsonFallback = (e) => {
+        const file = e.target.files?.[0]; if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const merged = syncMutualFriendsFromBus(normalizeImportedData(String(reader.result)));
+            fileHandleRef.current = null; setLinkedFileName(file.name); keepHandle(null);
+            setData(merged); safeStorageSet(STORAGE_KEY, JSON.stringify(merged)); setScreen('app');
+          } catch { setAuthError('JSON inválido.'); }
+        };
+        reader.readAsText(file); e.target.value = '';
+      };
+
+      const myInviteToken = encodeInviteToken({ code: myCode, name: data.profile.name || 'Jugador', pos: data.profile.position || 'Central', jump: currentJump || 0, stats: normalizeStatsObject(data.playerStats, data.profile.position), city: data.profile.city || '', region: data.profile.region || '', country: data.profile.country || '' });
+
+      const handleOneCodeConnect = (e) => {
+        e.preventDefault();
+        const raw = invitePasteInput.trim(); if (!raw) return;
+        const currentBus = readSharedBus();
+        let peer = decodeInviteToken(raw) || currentBus.profiles[raw.toUpperCase()];
+        if (!peer || isPhantomEntry(peer) || isAccountDeletedGlobal(peer.code)) { notify('Código no válido, eliminado o sin coincidencia.'); return; }
+        if (blockedSet.has(String(peer.code).toUpperCase())) { notify('Usuario bloqueado.'); return; }
+        const peerCode = String(peer.code).toUpperCase();
+        sendBusMessage(myCode, data.profile.name || 'Jugador', peerCode, `${data.profile.name || 'Jugador'} te envió solicitud por código.`, 'request');
+        channelRef.current?.postMessage?.({ type: 'msg', fromCode: myCode, fromName: data.profile.name || 'Jugador', toCode: peerCode });
+        setInvitePasteInput(''); setBusTick((t) => t + 1); notify(`Solicitud enviada a ${peer.name}`);
+      };
+
+      const sortPlayersByMetric = (list) => list.map((p) => ({ ...p, metrics: computePlayerProfileMetrics(p) })).sort((a, b) => {
+        if (rankingSortBy === 'avg') return b.metrics.avg - a.metrics.avg || (Number(b.jump) || 0) - (Number(a.jump) || 0);
+        return (Number(b.metrics.stats?.[rankingSortBy] || 0) - Number(a.metrics.stats?.[rankingSortBy] || 0)) || (b.metrics.avg - a.metrics.avg);
+      });
+
+      const selfStats = normalizeStatsObject(data.playerStats, data.profile.position);
+      const selfPlayer = { id: 'self', code: myCode, name: data.profile.name || 'Tú', pos: data.profile.position, jump: currentJump || 0, stats: selfStats, city: data.profile.city || '', region: data.profile.region || '', country: data.profile.country || '', inWorld: true };
+
+      const friendsRanking = sortPlayersByMetric(dedupePlayers([
+        selfPlayer,
+        ...busMutualFriends.filter((f) => !blockedSet.has(String(f.code || '').toUpperCase())).map((f) => ({ ...f, code: String(f.code || '').toUpperCase(), isFriend: true })),
+        ...(data.social?.friends || []).filter((f) => matchesKnownRoster(f, knownRosterCodes, bus.profiles) && !blockedSet.has(String(f.code || f.name).toUpperCase()) && (acceptedSet.has(String(f.code || '').toUpperCase()) || busMutualFriends.some((bf) => String(bf.code).toUpperCase() === String(f.code).toUpperCase()))).map((f) => ({ ...f, code: String(f.code || '').toUpperCase(), isFriend: true }))
+      ])).map((item, idx) => ({ ...item, rank: idx + 1, key: canonicalPlayerKey(item) }));
+
+      const worldRanking = sortPlayersByMetric(dedupePlayers([
+        selfPlayer,
+        ...Object.values(bus.profiles || {}).filter((p) => String(p.code || '').toUpperCase() !== myCode && !isPhantomEntry(p) && !isAccountDeletedGlobal(p.code) && !blockedSet.has(String(p.code || '').toUpperCase())).map((p) => ({ id: `bus-${String(p.code).toUpperCase()}`, code: String(p.code).toUpperCase(), name: p.name, pos: p.pos, jump: p.jump, stats: p.stats || null, city: p.city, region: p.region, country: p.country, inWorld: true })),
+        ...(data.social?.worldEntries || []).filter((p) => matchesKnownRoster(p, knownRosterCodes, bus.profiles) && !blockedSet.has(String(p.code || p.name).toUpperCase())).map((p) => ({ ...p, code: String(p.code || '').toUpperCase(), inWorld: true }))
+      ]).filter((item) => {
+        if (canonicalPlayerKey(item) === myKey) return true;
+        if (worldScope === 'ciudad') return !data.profile.city || String(item.city || '').toLowerCase() === String(data.profile.city).toLowerCase();
+        if (worldScope === 'region') return !data.profile.region || String(item.region || '').toLowerCase() === String(data.profile.region).toLowerCase();
+        return !data.profile.country || String(item.country || '').toLowerCase() === String(data.profile.country).toLowerCase();
+      })).map((item, idx) => ({ ...item, rank: idx + 1, key: canonicalPlayerKey(item) }));
+
+      const unifiedSelectable = dedupePlayers([
+        ...worldRanking.map((p) => ({ ...p, sourceScope: canonicalPlayerKey(p) === myKey ? 'Tú · Mundial' : 'Mundial' })),
+        ...friendsRanking.map((p) => ({ ...p, sourceScope: canonicalPlayerKey(p) === myKey ? 'Tú · Amigos' : 'Amigos' }))
+      ]).map((p) => ({ ...p, key: canonicalPlayerKey(p) }));
+
+      const chosenPlayer = unifiedSelectable.find((p) => p.key === selectedTargetPlayerKey) || worldRanking[0] || friendsRanking[0] || null;
+
+      const chatPeers = Array.from(new Set([
+        ...busMutualFriends.map((f) => String(f.code || '').toUpperCase()),
+        ...(data.social?.friends || []).map((f) => String(f.code || '').toUpperCase()),
+        ...(data.social?.acceptedSenders || []).map((c) => String(c).toUpperCase()),
+        ...incomingMessages.filter((m) => m.kind === 'accept' || m.kind === 'friendship' || m.kind === 'connect' || m.kind === 'reply' || m.accepted || acceptedSet.has(String(m.fromCode || '').toUpperCase())).map((m) => String(m.fromCode || '').toUpperCase())
+      ])).filter((c) => c && c !== myCode && !blockedSet.has(c) && !isAccountDeletedGlobal(c) && !isPhantomEntry({ code: c }));
+
+      const activePeerCode = chatPeerCode || chatPeers[0] || '';
+      const activePeerProfile = bus.profiles[activePeerCode] || (data.social?.friends || []).find((f) => String(f.code || '').toUpperCase() === activePeerCode);
+      const activePeerName = activePeerProfile?.name || activePeerCode;
+      const peerThread = activePeerCode ? bus.messages.filter((m) => {
+        const matchesPair = (String(m.fromCode || '').toUpperCase() === myCode && String(m.toCode || '').toUpperCase() === activePeerCode) || (String(m.fromCode || '').toUpperCase() === activePeerCode && String(m.toCode || '').toUpperCase() === myCode);
+        if (!matchesPair) return false;
+        if (!chatFilterText.trim()) return true;
+        return String(m.text || '').toLowerCase().includes(chatFilterText.trim().toLowerCase());
+      }) : [];
+
+      useEffect(() => { threadEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }, [peerThread.length, activePeerCode]);
+
+      const sendPeerChatMessage = (customText = '') => {
+        const clean = String(customText || peerChatInput).trim();
+        if (!clean || !activePeerCode || isAccountDeletedGlobal(activePeerCode)) return;
+        sendBusMessage(myCode, data.profile.name || 'Jugador', activePeerCode, clean, 'reply');
+        channelRef.current?.postMessage?.({ type: 'msg', fromCode: myCode, fromName: data.profile.name || 'Jugador', toCode: activePeerCode });
+        if (!customText) setPeerChatInput('');
+        setBusTick((t) => t + 1);
+      };
+
+      const saveMonthlyTest = (e) => {
+        e.preventDefault();
+        const usedTrials = hasAnyFieldTrialData(testTrials);
+        const fromTrials = usedTrials ? scoreFieldTestToStats(testTrials, data.profile.position) : null;
+        const nextStats = normalizeStatsObject(fromTrials || testDraft, data.profile.position);
+        const avg = calcStatsAvg(nextStats);
+        const prevTest = data.monthlyTests?.[0] || null;
+        const deltaAvg = prevTest ? Number((avg - Number(prevTest.avg || avg)).toFixed(1)) : 0;
+        const jumpCmVal = Number(testTrials.jumpCm || testDraft.jumpCm);
+        const validJump = Number.isFinite(jumpCmVal) && jumpCmVal > 0 && jumpCmVal <= 300;
+        const nextJumps = validJump
+          ? [{ id: Date.now(), cm: jumpCmVal, date: new Date().toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' }) }, ...(data.jumps || [])].slice(0, 60)
+          : (data.jumps || []);
+        if (nextJumps.length) writeJumpsVault(nextJumps);
+        const newEntry = {
+          id: Date.now(),
+          period: testLabel.trim() || new Date().toLocaleDateString('es-CL', { month: 'short', year: 'numeric' }),
+          stats: nextStats,
+          trials: usedTrials ? { ...testTrials } : null,
+          avg,
+          deltaAvg,
+          jumpCm: validJump ? jumpCmVal : (nextJumps[0]?.cm || null)
+        };
+        const updated = {
+          ...data,
+          playerStats: nextStats,
+          jumps: nextJumps,
+          monthlyTests: [newEntry, ...(data.monthlyTests || [])].slice(0, 24)
+        };
+        setData(updated);
+        publishProfileToBus(updated);
+        notify(usedTrials ? `Test guardado desde pruebas · Prom ${avg}` : `Test mensual guardado · Prom ${avg}`);
+      };
+
+      const anchorJson = async () => {
+        try {
+          const h = await window.showSaveFilePicker({ suggestedName: 'volleycoach-perfil.json', types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }] });
+          await writeJsonHandle(h, data);
+          fileHandleRef.current = h; setLinkedFileName(h.name); await keepHandle(h); notify(`Anclado a ${h.name}`);
+        } catch (err) { if (err?.name !== 'AbortError') notify('No se pudo anclar el archivo'); }
+      };
+
+      const resumeSession = async () => {
+        const h = await idbHandle('readonly');
+        if (h) {
+          try {
+            if (await h.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('sin permiso');
+            const loaded = normalizeImportedData(await (await h.getFile()).text());
+            fileHandleRef.current = h; setLinkedFileName(h.name);
+            setData(syncMutualFriendsFromBus(loaded)); setScreen('app');
+            return;
+          } catch { setAuthError('No se pudo leer tu JSON anclado. Usa "Iniciar sesión" y selecciónalo.'); return; }
+        }
+        setScreen('app');
+      };
+
+      const meta = FATIGUE_META[data.fatigueLevel] || FATIGUE_META.Medio;
+      const activeWeek = data.routineConfig?.week || 1;
+      const activeWeekMeta = MONTH_WEEKS[activeWeek - 1] || MONTH_WEEKS[0];
+      const scaledUserStats = Object.fromEntries(RADAR_AXES.map((ax) => [ax.key, Math.max(0, Math.min(100, Math.round(selfStats[ax.key] * (growthStep / 100))))]));
+      const userAvg = calcStatsAvg(selfStats);
+      const latestTest = data.monthlyTests?.[0] || null;
+      const routineDrills = buildDayDrills(data.routineConfig, data.fatigueLevel);
+      const totalRoutineSets = routineDrills.reduce((acc, d) => acc + (Number(d.sets) || 0), 0);
+      const completedCount = routineDrills.filter((d) => completedDrillIds.includes(d.id)).length;
+
+      if (screen === 'auth') {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-4">
+            <div className="w-full max-w-md lg:max-w-3xl rounded-3xl bg-slate-950/90 border border-white/10 hud-glow overflow-hidden anim-enter grid lg:grid-cols-2">
+              <div className="p-7 lg:p-10 bg-gradient-to-br from-orange-500/20 via-slate-900 to-slate-950 border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col justify-center space-y-3">
+                <p className="text-[10px] uppercase tracking-[0.32em] text-orange-400 font-semibold">Tus estadísticas · IA</p>
+                <h1 className="text-3xl lg:text-4xl font-black text-white -skew-x-6">VOLLEYCOACH</h1>
+                <p className="text-xs lg:text-sm text-slate-400">Pruebas de campo, 6 stats reales, test mensual, rutina detallada y chat en vivo.</p>
+              </div>
+              <div className="p-6 lg:p-10 flex flex-col justify-center space-y-3">
+                {authError && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-xs text-rose-200">{authError}</div>}
+                <button onClick={handleLoginWithFilePicker} className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-black text-sm">Iniciar sesión y anclar JSON</button>
+                <input ref={loginFileRef} type="file" accept=".json,application/json" onChange={handleImportJsonFallback} className="hidden" />
+                <button onClick={() => { setAuthError(''); setRegForm(DEFAULT_DATA.profile); setScreen('register'); }} className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm border border-white/10">Registrarte y crear JSON anclado</button>
+                {data.profile.name && <button onClick={resumeSession} className="w-full pt-2 text-xs text-slate-400 hover:text-orange-300">Continuar sesión de <span className="font-semibold text-slate-200">{data.profile.name}</span> →</button>}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      if (screen === 'register') {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-4">
+            <form onSubmit={handleRegisterSubmit} className="w-full max-w-md lg:max-w-xl rounded-3xl bg-slate-950/90 border border-white/10 hud-glow overflow-hidden anim-enter">
+              <header className="p-5 lg:px-7 bg-gradient-to-br from-orange-500/20 via-slate-900 to-slate-950 border-b border-white/10 flex items-center justify-between">
+                <h2 className="text-xl font-black text-white -skew-x-6">Crear perfil anclado</h2>
+                <button type="button" onClick={() => setScreen('auth')} className="text-xs text-slate-400 px-2.5 py-1 rounded-lg border border-white/10">Volver</button>
+              </header>
+              <div className="p-5 lg:p-7 space-y-3.5 text-sm">
+                {authError && <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-xs text-rose-200">{authError}</div>}
+                <label className="block space-y-1"><span className="text-[11px] text-slate-400">Nombre o apodo</span><input type="text" value={regForm.name} onChange={(e) => setRegForm({ ...regForm, name: e.target.value })} placeholder="Ej: Bastián" className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5" /></label>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="space-y-1"><span className="text-[11px] text-slate-400">País</span><input list="countries-list" value={regForm.country || ''} onChange={(e) => setRegForm({ ...regForm, country: e.target.value })} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-xs" /><datalist id="countries-list">{COUNTRY_OPTIONS.map((c) => <option key={c} value={c} />)}</datalist></label>
+                  <label className="space-y-1"><span className="text-[11px] text-slate-400">Región</span><input value={regForm.region || ''} onChange={(e) => setRegForm({ ...regForm, region: e.target.value })} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-xs" /></label>
+                  <label className="space-y-1"><span className="text-[11px] text-slate-400">Ciudad</span><input value={regForm.city || ''} onChange={(e) => setRegForm({ ...regForm, city: e.target.value })} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-xs" /></label>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1"><span className="text-[11px] text-slate-400">Posición</span><select value={regForm.position} onChange={(e) => setRegForm({ ...regForm, position: e.target.value })} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5"><option>Armador</option><option>Puntero</option><option>Opuesto</option><option>Central</option><option>Líbero</option></select></label>
+                  <label className="space-y-1"><span className="text-[11px] text-slate-400">Ídolo</span><input list="idols-datalist" value={regForm.idolId || ''} onChange={(e) => setRegForm({ ...regForm, idolId: e.target.value })} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5" /><datalist id="idols-datalist">{allIdolsList.map((i) => <option key={i.id} value={i.name} />)}</datalist></label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {EQUIPMENT_OPTIONS.map((item) => {
+                    const active = regForm.equipment.includes(item);
+                    return <button key={item} type="button" onClick={() => setRegForm((p) => ({ ...p, equipment: active ? p.equipment.filter((x) => x !== item) : [...p.equipment, item] }))} className={`px-2.5 py-1.5 rounded-xl text-[11px] border ${active ? 'bg-orange-500/20 text-orange-200 border-orange-400/50' : 'bg-slate-900 text-slate-400 border-white/10'}`}>{active ? '✓ ' : '+ '}{item}</button>;
+                  })}
+                </div>
+                <button type="submit" className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-black text-sm">Exportar, anclar JSON y entrar</button>
+              </div>
+            </form>
+          </div>
+        );
+      }
+
+      const NAV_ITEMS = [
+        ['profile', 'Tus estadísticas', 'Stats'],
+        ['idol', 'Ídolo', 'Ídolo'],
+        ['drills', 'Rutina', 'Rutina'],
+        ['video', 'Videoanálisis IA', 'Video'],
+        ['ai', 'Coach IA', 'IA'],
+        ['social', 'Rankings & Red', 'Red']
+      ];
+
+      return (
+        <div className="min-h-screen flex items-center justify-center p-2 sm:p-5 lg:p-8">
+          <div className="w-full max-w-md lg:max-w-5xl rounded-3xl bg-slate-950/90 border border-white/10 hud-glow overflow-hidden flex flex-col lg:grid lg:grid-cols-[310px_1fr] min-h-[680px]">
+            <aside className="flex flex-col border-b lg:border-b-0 lg:border-r border-white/10 bg-slate-950/60">
+              <header className="p-5 bg-gradient-to-br from-orange-500/20 via-slate-900 to-slate-950 border-b border-white/10">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-[0.28em] text-orange-400 font-semibold">{data.profile.name ? `Tus estadísticas · ${data.profile.name}` : 'Tus estadísticas'}</p>
+                    <h1 className="text-2xl font-black text-white -skew-x-6">VOLLEYCOACH</h1>
+                  </div>
+                  <button onClick={() => setScreen('auth')} className="text-[10px] text-slate-400 hover:text-white underline">Cambiar perfil</button>
+                </div>
+                <div className="mt-4 space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-slate-400"><span>Promedio 6 stats</span><span className="text-orange-300 font-bold">{userAvg}</span></div>
+                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden"><div className={`h-full rounded-full bg-gradient-to-r ${meta.barClass}`} style={{ width: `${Math.min(100, userAvg)}%` }} /></div>
+                </div>
+              </header>
+              <nav className="hidden lg:flex flex-col p-3 gap-1.5 flex-1">
+                {NAV_ITEMS.map(([id, label]) => (
+                  <button key={id} onClick={() => { setActiveTab(id); if (id === 'social') { markAllSeen(); setData((p) => syncMutualFriendsFromBus(p)); } }} className={`w-full text-left px-4 py-3 rounded-2xl text-xs font-bold flex items-center justify-between ${activeTab === id ? 'bg-orange-500/15 text-orange-300 border border-orange-400/30 -skew-x-3' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}>
+                    <span>{label}</span>
+                    {id === 'social' && unreadCount > 0 && <span className="inline-flex items-center gap-1 text-[10px] text-orange-300"><span className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />{unreadCount}</span>}
+                  </button>
+                ))}
+              </nav>
+              <div className="px-4 py-3 bg-white/[0.03] border-t border-white/5 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-emerald-300 truncate">{toast}</span>
+                  <span className="text-slate-400 text-[10px]">{fileHandleRef.current ? linkedFileName : 'Local'}</span>
+                </div>
+                <button type="button" onClick={() => deleteAccount(true)} className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[10px] font-bold">
+                  Eliminar cuenta y datos Gzone
+                </button>
+              </div>
+            </aside>
+
+            <div className="flex-1 flex flex-col min-h-0">
+              {liveBanner && activeTab !== 'social' && (
+                <div className="px-4 py-2 bg-orange-500/15 border-b border-orange-400/30 flex items-center justify-between text-xs">
+                  <span className="text-orange-200 font-semibold flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-orange-400" />{liveBanner}</span>
+                  <button type="button" onClick={() => { setActiveTab('social'); markAllSeen(); setData((p) => syncMutualFriendsFromBus(p)); }} className="px-2.5 py-1 rounded-lg bg-orange-500 text-slate-950 font-black text-[11px]">Abrir Red</button>
+                </div>
+              )}
+
+              <main key={activeTab} className="flex-1 p-5 lg:p-7 space-y-4 anim-enter overflow-y-auto">
+                {activeTab === 'profile' && (
+                  <div className="grid lg:grid-cols-2 gap-4">
+                    <div className="space-y-4">
+                      <div className="p-3 rounded-2xl border border-emerald-400/30 bg-emerald-950/30 text-xs space-y-2">
+                        <div className="font-bold text-emerald-300">{fileHandleRef.current ? `Anclado a ${linkedFileName}` : 'Sin JSON anclado: los cambios quedan solo en este navegador'}</div>
+                        <div className="flex gap-2 flex-wrap">
+                          {window.showSaveFilePicker && <button onClick={anchorJson} className="px-3 py-2 rounded-xl bg-emerald-400 text-slate-950 font-black">Anclar JSON</button>}
+                          <button onClick={() => downloadJsonFile(data, 'volleycoach-perfil.json')} className="px-3 py-2 rounded-xl border border-white/15">Descargar mi JSON</button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <input value={data.profile.country || ''} onChange={(e) => setData((p) => ({ ...p, profile: { ...p.profile, country: e.target.value } }))} placeholder="País" className="bg-slate-900 border border-white/10 rounded-xl p-2" />
+                        <input value={data.profile.region || ''} onChange={(e) => setData((p) => ({ ...p, profile: { ...p.profile, region: e.target.value } }))} placeholder="Región" className="bg-slate-900 border border-white/10 rounded-xl p-2" />
+                        <input value={data.profile.city || ''} onChange={(e) => setData((p) => ({ ...p, profile: { ...p.profile, city: e.target.value } }))} placeholder="Ciudad" className="bg-slate-900 border border-white/10 rounded-xl p-2" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-sm">
+                        <label className="space-y-1"><span className="text-[11px] text-slate-400">Posición</span><select value={data.profile.position} onChange={(e) => setData((p) => ({ ...p, profile: { ...p.profile, position: e.target.value } }))} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5"><option>Armador</option><option>Puntero</option><option>Opuesto</option><option>Central</option><option>Líbero</option></select></label>
+                        <label className="space-y-1"><span className="text-[11px] text-slate-400">Nivel</span><select value={data.profile.level} onChange={(e) => setData((p) => ({ ...p, profile: { ...p.profile, level: e.target.value } }))} className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5"><option>Principiante</option><option>Intermedio</option><option>Avanzado</option></select></label>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-900/75 border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-orange-300">Editar las 6 stats (hexágono + ranking)</span>
+                          <button type="button" onClick={() => { const reset = defaultStatsForPosition(data.profile.position); setData((p) => ({ ...p, playerStats: reset })); notify('Stats base por posición'); }} className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">Base posición</button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5 text-xs">
+                          {RADAR_AXES.map((ax) => (
+                            <label key={ax.key} className="space-y-1 bg-slate-950/70 p-2 rounded-xl border border-white/5">
+                              <div className="flex justify-between text-[11px]"><span className="text-slate-300 font-semibold">{ax.label}</span><span className="text-orange-300 font-bold">{selfStats[ax.key]}</span></div>
+                              <input type="range" min="0" max="100" value={selfStats[ax.key]} onChange={(e) => { const val = clampStat(e.target.value, selfStats[ax.key]); setData((p) => ({ ...p, playerStats: { ...normalizeStatsObject(p.playerStats, p.profile.position), [ax.key]: val } })); }} className="w-full accent-orange-500" />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2.5">
+                        <div className="flex justify-between items-center text-xs font-bold">
+                          <span>Salto actual (ref {MAX_HUMAN_JUMP_CM} cm = 100%)</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-orange-300">{currentJump ? `${currentJump} cm (${jumpToScore100(currentJump)}%)` : 'Sin marcas'}</span>
+                            {data.jumps.length > 0 && <button type="button" onClick={() => { setData((p) => ({ ...p, jumps: p.jumps.slice(1) })); notify('Último salto eliminado'); }} className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">Deshacer</button>}
+                          </div>
+                        </div>
+                        <form onSubmit={(e) => { e.preventDefault(); const val = Number(jumpInput); if (!Number.isFinite(val) || val <= 0 || val > 300) return; const nextJumps = [{ id: Date.now(), cm: val, date: new Date().toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' }) }, ...data.jumps].slice(0, 60); writeJumpsVault(nextJumps); const jumpPct = jumpToScore100(val); setData((p) => ({ ...p, jumps: nextJumps, playerStats: { ...normalizeStatsObject(p.playerStats, p.profile.position), jump: jumpPct } })); setJumpInput(''); notify(`Salto actual: ${val} cm (${jumpPct}%)`); }} className="flex gap-2">
+                          <input type="number" step="0.1" value={jumpInput} onChange={(e) => setJumpInput(e.target.value)} placeholder="Ej: 133 o 58.2 (cm)" className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs" />
+                          <button type="submit" className="px-3.5 py-2 rounded-xl bg-orange-500 text-slate-950 text-xs font-black">Guardar</button>
+                        </form>
+                        <JumpHistoryChart jumps={data.jumps} />
+                      </div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <HexRadar userStats={scaledUserStats} idolStats={currentIdol.stats || defaultStatsForPosition(currentIdol.position)} userLabel={data.profile.name || 'Tú'} idolLabel={currentIdol.name} />
+                      <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-1.5">
+                        <div className="flex justify-between text-[11px]"><span className="text-slate-400 font-semibold">Escala visual del hexágono</span><span className="text-orange-300 font-bold">{growthStep}%</span></div>
+                        <input type="range" min="35" max="100" value={growthStep} onChange={(e) => setGrowthStep(Number(e.target.value))} className="w-full accent-orange-500" />
+                      </div>
+
+                      <form onSubmit={saveMonthlyTest} className="p-4 rounded-2xl bg-slate-900/80 border border-orange-400/30 space-y-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-orange-300">Test mensual de crecimiento</span>
+                          {latestTest && <span className="text-[11px] text-emerald-300 font-bold">Último: {latestTest.avg} ({latestTest.deltaAvg >= 0 ? `+${latestTest.deltaAvg}` : latestTest.deltaAvg})</span>}
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-slate-950/75 border border-white/10 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-sky-300">Pruebas de campo (aciertos / intentos)</span>
+                            <button type="button" onClick={() => applyFieldTrialsToDraft(false)} className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[10px] font-bold">Calcular 6 stats</button>
+                          </div>
+                          <div className="space-y-1 text-[10px] text-slate-400 bg-slate-900/70 p-2 rounded-lg border border-white/5">
+                            {TEST_EXERCISE_GUIDE.map((g) => (
+                              <div key={g.key}><b className="text-slate-200">{g.label}:</b> {g.drill}</div>
+                            ))}
+                          </div>
+                          {[
+                            ['Bloqueo', 'blockHits', 'blockTotal'],
+                            ['Ataque', 'spikeHits', 'spikeTotal'],
+                            ['Recepción', 'receiveGood', 'receiveTotal'],
+                            ['Defensa', 'defenseSaves', 'defenseTotal'],
+                            ['Saque', 'serveIn', 'serveTotal']
+                          ].map(([label, hitKey, totKey]) => (
+                            <div key={hitKey} className="grid grid-cols-[88px_1fr_14px_1fr] items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-300">{label}</span>
+                              <input type="number" min="0" value={testTrials[hitKey]} onChange={(e) => setTestTrials((t) => ({ ...t, [hitKey]: e.target.value }))} placeholder="OK" className="bg-slate-900 border border-white/10 rounded-lg px-2 py-1" />
+                              <span className="text-center text-slate-500">/</span>
+                              <input type="number" min="1" value={testTrials[totKey]} onChange={(e) => setTestTrials((t) => ({ ...t, [totKey]: e.target.value }))} placeholder="Total" className="bg-slate-900 border border-white/10 rounded-lg px-2 py-1" />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input value={testLabel} onChange={(e) => setTestLabel(e.target.value)} placeholder="Mes (ej: 2026-12)" className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                          <input type="number" step="0.1" value={testTrials.jumpCm} onChange={(e) => { const v = e.target.value; setTestTrials((t) => ({ ...t, jumpCm: v })); setTestDraft((d) => ({ ...d, jumpCm: v })); }} placeholder="Salto test (cm)" className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          {RADAR_AXES.map((ax) => (
+                            <label key={ax.key} className="space-y-0.5">
+                              <span className="text-[10px] text-slate-400">{ax.label}</span>
+                              <input
+                                type="number"
+                                value={testDraft[ax.key] ?? ''}
+                                onChange={(e) => setTestDraft((d) => ({ ...d, [ax.key]: e.target.value }))}
+                                className="w-full bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5"
+                              />
+                            </label>
+                          ))}
+                        </div>
+
+                        <button type="submit" className="w-full py-2.5 rounded-xl bg-orange-500 text-slate-950 font-black">Guardar test mensual y actualizar stats</button>
+
+                        {(data.monthlyTests || []).length > 0 && (
+                          <div className="space-y-1.5 pt-2 border-t border-white/10">
+                            <div className="text-[10px] text-slate-400 uppercase font-bold">Historial de tests ({data.monthlyTests.length})</div>
+                            {data.monthlyTests.slice(0, 4).map((t, idx) => {
+                              const prev = data.monthlyTests[idx + 1];
+                              const diff = prev ? (t.avg - prev.avg).toFixed(1) : '0.0';
+                              return (
+                                <div key={t.id} className="flex items-center justify-between bg-slate-950/80 px-3 py-2 rounded-xl text-[11px]">
+                                  <span className="font-bold text-white">{t.period}</span>
+                                  <span className="text-orange-300 font-bold">Prom {t.avg}</span>
+                                  <span className={Number(diff) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{Number(diff) >= 0 ? `+${diff}` : diff}</span>
+                                  <span className="text-slate-400">{t.jumpCm ? `${t.jumpCm} cm` : '-'}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </form>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'idol' && (
+                  <div className="space-y-4">
+                    <form onSubmit={(e) => { e.preventDefault(); const q = aiLookupName.trim() || idolSearch.trim(); if (!q) return; const m = allIdolsList.find((p) => String(p.name).toLowerCase().includes(q.toLowerCase())); if (m) { setData((p) => ({ ...p, profile: { ...p.profile, idolId: m.id } })); notify(`IA cargó: ${m.name}`); return; } const g = inferIdolFromQuery(q); setData((p) => ({ ...p, customIdols: { ...(p.customIdols || {}), [g.id]: g }, profile: { ...p.profile, idolId: g.id } })); setAiLookupName(''); notify(`IA autocompletó: ${g.name}`); }} className="flex flex-wrap gap-2 items-center p-3 rounded-2xl bg-orange-500/10 border border-orange-400/30">
+                      <input value={aiLookupName} onChange={(e) => setAiLookupName(e.target.value)} placeholder="IA: escribe un jugador real..." className="flex-1 min-w-[220px] bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs" />
+                      <button type="submit" className="px-3.5 py-2 rounded-xl bg-orange-500 text-slate-950 text-xs font-black">Buscar / IA</button>
+                    </form>
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <input value={idolSearch} onChange={(e) => setIdolSearch(e.target.value)} placeholder={`Filtrar (${allIdolsList.length})...`} className="flex-1 min-w-[200px] bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs" />
+                      <button type="button" onClick={() => idolsFileRef.current?.click()} className="px-3 py-2 rounded-xl bg-slate-800 border border-white/10 text-xs font-bold">Importar idols.json</button>
+                      <input ref={idolsFileRef} type="file" accept=".json,application/json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = () => { try { const parsed = JSON.parse(String(r.result)); const list = Array.isArray(parsed) ? parsed : Object.values(parsed || {}); const added = {}; list.forEach((p, idx) => { if (!p?.name) return; const id = String(p.id || p.name).toLowerCase().replace(/[^a-z0-9]+/g, '-') || `ext-${idx}`; added[id] = { id, name: p.name, country: p.country || 'Externo', region: p.region || 'Global', position: p.position || 'Por definir', stats: p.stats || defaultStatsForPosition(p.position), summary: p.summary || 'Importado.' }; }); setData((prev) => ({ ...prev, customIdols: { ...(prev.customIdols || {}), ...added } })); notify(`Importados ${Object.keys(added).length}`); } catch { notify('JSON inválido'); } }; r.readAsText(f); e.target.value = ''; }} />
+                    </div>
+                    <div className="p-4 rounded-2xl bg-slate-900/80 border border-orange-400/30 text-xs space-y-2">
+                      <div className="text-lg font-black">{currentIdol.name}</div>
+                      <div className="text-slate-300">{currentIdol.position}, {currentIdol.country}. Altura: {currentIdol.heightCm || 's/d'} cm. Alcance de ataque: {currentIdol.spikeCm || 's/d'} cm.</div>
+                      <div className="text-slate-400">{currentIdol.summary} Los puntajes 0-100 son orientativos.</div>
+                      {data.customIdols?.[currentIdol.id] && <button onClick={() => setData((p) => { const c = { ...p.customIdols }; delete c[currentIdol.id]; return { ...p, customIdols: c, profile: { ...p.profile, idolId: 'simon' } }; })} className="underline text-rose-300">Eliminar este jugador</button>}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {filteredIdols.map((item) => <button key={item.id} onClick={() => setData((p) => ({ ...p, profile: { ...p.profile, idolId: item.id } }))} className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${currentIdol.id === item.id ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-900 text-slate-300 border-white/10'}`}>{item.name} · {item.country}</button>)}
+                    </div>
+                    <div className="grid lg:grid-cols-2 gap-4">
+                      <HexRadar userStats={scaledUserStats} idolStats={currentIdol.stats || defaultStatsForPosition(currentIdol.position)} userLabel={data.profile.name || 'Tú'} idolLabel={currentIdol.name} />
+                      <form onSubmit={(e) => { e.preventDefault(); const name = newIdol.name.trim(); if (!name) return; const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `idol-${Date.now()}`; const entry = { id, name, country: newIdol.country.trim() || 'Internacional', region: 'Agregado', position: newIdol.position || 'Por definir', stats: defaultStatsForPosition(newIdol.position), summary: 'Agregado manualmente.', heightCm: Number(newIdol.heightCm) || null, spikeCm: Number(newIdol.spikeCm) || null }; setData((p) => ({ ...p, customIdols: { ...(p.customIdols || {}), [id]: entry }, profile: { ...p.profile, idolId: id } })); setNewIdol({ name: '', country: '', position: 'Receptor exterior', heightCm: '', spikeCm: '' }); notify(`Guardado: ${name}`); }} className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2 text-xs h-fit">
+                        <div className="font-bold text-orange-300">Agregar jugador real a tu JSON</div>
+                        <input value={newIdol.name} onChange={(e) => setNewIdol({ ...newIdol, name: e.target.value })} placeholder="Nombre" className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                        <div className="grid grid-cols-2 gap-2">
+                          <input value={newIdol.country} onChange={(e) => setNewIdol({ ...newIdol, country: e.target.value })} placeholder="País" className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                          <input value={newIdol.position} onChange={(e) => setNewIdol({ ...newIdol, position: e.target.value })} placeholder="Posición" className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[['heightCm', 'Altura (cm)'], ['spikeCm', 'Alcance (cm)']].map(([k, l]) => <input key={k} type="number" value={newIdol[k]} onChange={(e) => setNewIdol({ ...newIdol, [k]: e.target.value })} placeholder={l} className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />)}
+                        </div>
+                        <button type="submit" className="w-full py-2.5 rounded-xl bg-orange-500 text-slate-950 font-black">Guardar y fijar</button>
+                      </form>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'drills' && (
+                  <div className="grid lg:grid-cols-[1.35fr_0.65fr] gap-4">
+                    <div className="space-y-3">
+                      <div className="p-4 rounded-2xl bg-slate-900/90 border border-orange-400/30 space-y-3">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div>
+                            <div className="text-2xl font-black tabular-nums">{String(Math.floor(restSeconds / 60)).padStart(2, '0')}:{String(restSeconds % 60).padStart(2, '0')}</div>
+                            <div className="text-[10px] text-slate-400">Volumen sesión: {totalRoutineSets} sets · Completados: {completedCount}/{routineDrills.length}</div>
+                          </div>
+                          <div className="flex gap-1.5 flex-wrap">
+                            {[60, 90, 120].map((s) => <button key={s} onClick={() => { setRestSeconds(s); setRestRunning(false); }} className="px-2 py-1 rounded-lg bg-slate-800 text-[10px] font-bold">{s}s</button>)}
+                            <button onClick={() => setRestRunning((r) => !r)} className="px-3 py-1 rounded-lg bg-orange-500 text-slate-950 text-xs font-black">{restRunning ? 'Pausa' : 'Iniciar'}</button>
+                            <button type="button" onClick={() => { const built = buildDynamicRoutine({ profile: data.profile, fatigueLevel: data.fatigueLevel, difficulty: data.routineConfig?.difficulty || 'Medio', week: activeWeek, idol: currentIdol, currentJump, seedOffset: (data.routineConfig?.seedOffset || 0) + 1 }); setData((p) => ({ ...p, routineConfig: { ...p.routineConfig, ...built } })); setCompletedDrillIds([]); notify('Variación IA generada'); }} className="px-2.5 py-1 rounded-lg bg-slate-800 border border-orange-400/30 text-orange-200 text-[10px] font-bold">Rotar IA</button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {MONTH_WEEKS.map((w) => <button key={w.week} type="button" onClick={() => { const built = buildDynamicRoutine({ profile: data.profile, fatigueLevel: data.fatigueLevel, difficulty: data.routineConfig?.difficulty || 'Medio', week: w.week, idol: currentIdol, currentJump, seedOffset: data.routineConfig?.seedOffset || 0 }); setData((p) => ({ ...p, routineConfig: { ...p.routineConfig, ...built } })); setCompletedDrillIds([]); }} className={`py-1.5 rounded-lg text-[11px] font-bold border ${activeWeek === w.week ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-950 text-slate-300 border-white/10'}`}>Sem {w.week}</button>)}
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950/80 border border-white/5 text-[11px] text-orange-200 space-y-0.5">
+                          <div className="font-bold">Foco: {activeWeekMeta.focus} · {data.routineConfig?.difficulty || 'Medio'}</div>
+                          <div className="text-slate-400">{activeWeekMeta.desc} · {(DIFFICULTY_CONFIG[data.routineConfig?.difficulty || 'Medio'] || DIFFICULTY_CONFIG['Medio']).note}</div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {Object.keys(DIFFICULTY_CONFIG).map((lvl) => <button key={lvl} type="button" onClick={() => { const built = buildDynamicRoutine({ profile: data.profile, fatigueLevel: data.fatigueLevel, difficulty: lvl, week: activeWeek, idol: currentIdol, currentJump, seedOffset: (data.routineConfig?.seedOffset || 0) + 1 }); setData((p) => ({ ...p, routineConfig: { ...p.routineConfig, ...built } })); }} className={`py-1.5 rounded-lg text-[11px] font-bold border ${data.routineConfig?.difficulty === lvl ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-950 text-slate-300 border-white/10'}`}>{lvl}</button>)}
+                        </div>
+                      </div>
+
+                      <WeekPlanner cfg={data.routineConfig} onChange={(c) => setData((p) => ({ ...p, routineConfig: { ...p.routineConfig, ...c } }))} />
+                      {!routineDrills.length && <div className="p-4 rounded-2xl border border-white/10 text-sm">Día de descanso. Elige un enfoque arriba si quieres entrenar.</div>}
+                      {routineDrills.map((item) => {
+                        const isDone = completedDrillIds.includes(item.id);
+                        return (
+                          <div key={item.id} className={`p-4 rounded-2xl border space-y-2 ${isDone ? 'bg-emerald-950/25 border-emerald-400/35' : 'bg-slate-900/80 border-white/10'}`}>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="space-y-1">
+                                <div className="text-sm font-bold text-white flex items-center gap-2">
+                                  <span>{item.name}</span>
+                                  {item.objective && <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 border border-orange-400/25">{item.objective}</span>}
+                                </div>
+                                <div className="text-xs text-slate-300 font-semibold">{item.sets} sets × {item.reps} · Descanso {item.rest}s · RPE {item.rpe} · {item.note}</div>
+                              </div>
+                              <div className="flex gap-1.5 shrink-0">
+                                <button type="button" onClick={() => setCompletedDrillIds((prev) => prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id])} className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border ${isDone ? 'bg-emerald-500 text-slate-950 border-emerald-300' : 'bg-slate-950 text-slate-300 border-white/10'}`}>{isDone ? '✓ Listo' : 'Marcar'}</button>
+                                <button aria-label="Quitar ejercicio" onClick={() => setData((p) => { const c = p.routineConfig; const d = c.day || todayName(); return { ...p, routineConfig: { ...c, custom: { ...c.custom, [d]: (c.custom?.[d] || []).filter((x) => x !== item.name) }, removed: { ...c.removed, [d]: [...(c.removed?.[d] || []), item.name] } } }; })} className="px-2 rounded-xl border border-white/10 text-slate-400">✕</button>
+                                <button onClick={() => { setData((p) => ({ ...p, logs: [{ id: Date.now(), date: 'Ahora', drill: item.name, rpe: item.rpe }, ...p.logs] })); setRestSeconds(item.rest || 90); setRestRunning(true); notify(`+${item.name}`); }} className="px-3 py-2 rounded-xl bg-orange-500 text-slate-950 text-xs font-extrabold">+ RPE {item.rpe}</button>
+                              </div>
+                            </div>
+                            {item.cue && <div className="text-[11px] text-slate-400 bg-slate-950/70 px-3 py-2 rounded-xl border border-white/5"><span className="text-orange-300 font-semibold">Ejecución:</span> {item.cue}</div>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="p-4 rounded-2xl bg-slate-900/50 border border-white/10 space-y-2 h-fit">
+                      <div className="text-xs text-slate-400 uppercase font-bold">Últimas marcas ({data.logs.length})</div>
+                      {data.logs.length ? data.logs.map((l) => <div key={l.id} className="flex justify-between text-xs bg-slate-950/70 px-3 py-2 rounded-xl"><span className="truncate">{l.drill}</span><span className="text-orange-300 ml-2 shrink-0">RPE {l.rpe} · {l.date}</span></div>) : <div className="text-[11px] text-slate-500">Registra un bloque para ver tu historial.</div>}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'video' && (
+                  <div className="grid lg:grid-cols-2 gap-4 text-xs">
+                    <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
+                      <div className="flex justify-between font-bold"><span className="text-orange-300">Análisis fotograma por fotograma</span><span>{aiVideoReport?.score ? `${aiVideoReport.score}/100` : 'Sin video'}</span></div>
+                      <input type="file" accept="video/*" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; if (videoUrl) URL.revokeObjectURL(videoUrl); setVideoUrl(URL.createObjectURL(f)); setVideoName(f.name); setAiVideoReport(null); setVideoProgress(0); }} />
+                      <label className="flex items-center justify-between text-[11px] text-slate-400"><span>Fotogramas</span><select value={frameSamples} onChange={(e) => setFrameSamples(Number(e.target.value))} className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-white"><option value={12}>12</option><option value={18}>18</option><option value={28}>28</option></select></label>
+                      {videoUrl && <video ref={videoRef} src={videoUrl} controls className="w-full rounded-xl bg-black max-h-52" />}
+                      <button type="button" disabled={analyzingVideo || !videoUrl} onClick={async () => { setAnalyzingVideo(true); setVideoProgress(0); try { const rep = await analyzeVideoFrameByFrame(videoRef.current, canvasRef.current, frameSamples, (pct) => setVideoProgress(pct)); setAiVideoReport(rep); notify(`Analizados ${rep.sampleCount} cuadros`); } finally { setAnalyzingVideo(false); } }} className="w-full py-2.5 rounded-xl bg-orange-500 text-slate-950 font-black disabled:opacity-40">{analyzingVideo ? `Analizando (${videoProgress}%)...` : 'Analizar fotograma por fotograma'}</button>
+                      <canvas ref={canvasRef} className="hidden" />
+                    </div>
+                    <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2">
+                      <div className="font-bold text-white">Reporte cuadro a cuadro</div>
+                      {aiVideoReport?.score ? (
+                        <>
+                          <div className="p-3 rounded-xl bg-orange-500/15 border border-orange-400/30 text-orange-100 font-semibold">{aiVideoReport.verdict} · {aiVideoReport.score}/100</div>
+                          <div className="grid grid-cols-2 gap-2">
+                            {(aiVideoReport.grid || []).map((c) => <div key={c.title} className={`p-3 rounded-xl border space-y-1 ${c.ok ? 'bg-emerald-950/40 border-emerald-400/40' : 'bg-rose-950/40 border-rose-400/40'}`}><div className="font-bold">{c.ok ? '✅ Acierto' : '❌ Por mejorar'}</div><div>{c.title}: {c.detail}</div><div className="text-slate-300">{c.how}</div></div>)}
+                          </div>
+                          <div className="text-slate-400">Movimiento por fotograma (toca una barra para ver ese momento)</div>
+                          <div className="flex items-end gap-0.5 h-24">
+                            {aiVideoReport.frames.map((f) => <button key={f.idx} title={`${f.time}s`} aria-label={`Ir a ${f.time} segundos`} onClick={() => { if (videoRef.current) videoRef.current.currentTime = f.time; }} className="bar flex-1 rounded-t bg-orange-400 hover:bg-sky-300" style={{ height: `${Math.max(4, (f.motion / Math.max(1, ...aiVideoReport.frames.map((x) => x.motion))) * 100)}%` }} />)}
+                          </div>
+                        </>
+                      ) : <div className="text-slate-400">Sin análisis todavía.</div>}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'ai' && (
+                  <div className="flex flex-col h-full min-h-[450px] space-y-3">
+                    <SmartAI data={data} setData={setData} />
+                    <div className="space-y-2 flex-1 max-h-[360px] overflow-y-auto">
+                      {data.chat.map((m) => <div key={m.id} className={`p-3 rounded-2xl text-xs whitespace-pre-line ${m.role === 'user' ? 'bg-orange-500 text-slate-950 font-medium ml-12' : m.filtered ? 'bg-amber-950/70 border border-amber-500/40 text-amber-200 mr-12' : 'bg-slate-900 border border-white/10 mr-12'}`}>{m.text}</div>)}
+                    </div>
+                    <div className="flex gap-2">
+                      <input value={chatInput} onChange={(e) => setChatInput(e.target.value)} onKeyDown={(e) => { if (e.key !== 'Enter' || !chatInput.trim()) return; const t = chatInput.trim(); setChatInput(''); const mod = moderateCoachPrompt(t); if (mod.blocked) { setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'assistant', text: mod.reason, filtered: true }], social: { ...p.social, strikes: (p.social?.strikes || 0) + 1 } })); return; } setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'user', text: t }, { id: Date.now() + 1, role: 'assistant', text: generateLocalCoachReply(t, p, currentIdol) }] })); }} placeholder="Saluda o pide tu rutina semanal, test mensual o consejo..." className="flex-1 bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-xs" />
+                      <button onClick={() => { if (!chatInput.trim()) return; const t = chatInput.trim(); setChatInput(''); const mod = moderateCoachPrompt(t); if (mod.blocked) { setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'assistant', text: mod.reason, filtered: true }], social: { ...p.social, strikes: (p.social?.strikes || 0) + 1 } })); return; } setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'user', text: t }, { id: Date.now() + 1, role: 'assistant', text: generateLocalCoachReply(t, p, currentIdol) }] })); }} className="px-4 py-2.5 rounded-xl bg-orange-500 text-slate-950 text-xs font-black">Enviar</button>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'social' && (
+                  <div className="grid lg:grid-cols-2 gap-4 text-xs">
+                    <div className="space-y-4">
+                      <OnlineRanking data={data} setData={setData} stats={selfStats} jump={currentJump} />
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-bold text-orange-300">Conexión · {myCode}</span>
+                          <div className="flex gap-1.5 flex-wrap">
+                            <button type="button" onClick={() => { purgeBusPhantoms(); publishProfileToBus(data); setData((p) => syncMutualFriendsFromBus(p)); pruneUnmatchedEntries(true); setLastRankingSync(new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })); setBusTick((t) => t + 1); notify('Sync recíproco + 6 stats'); }} className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px]">Sync ahora</button>
+                            {unreadCount > 0 && <button type="button" onClick={markAllSeen} className="px-2 py-0.5 rounded bg-orange-500 text-slate-950 text-[10px] font-black">Marcar leído ({unreadCount})</button>}
+                          </div>
+                        </div>
+                        <button type="button" onClick={() => { navigator.clipboard?.writeText?.(myInviteToken); notify('Código de invitación copiado'); }} className="px-3.5 py-2 rounded-xl bg-orange-500/20 border border-orange-400/40 text-orange-200 font-bold">Copiar mi código</button>
+                        <form onSubmit={handleOneCodeConnect} className="flex gap-2">
+                          <input value={invitePasteInput} onChange={(e) => setInvitePasteInput(e.target.value)} placeholder="Pega código VC1. o código del compañero" className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                          <button type="submit" className="px-3.5 py-2 rounded-xl bg-orange-500 text-slate-950 font-black">Conectar</button>
+                        </form>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[10px] text-slate-400 mr-1">Ordenar por:</span>
+                          {[['avg', 'Promedio'], ['jump', 'Salto'], ['block', 'Bloqueo'], ['spike', 'Ataque'], ['receive', 'Recepción'], ['defense', 'Defensa'], ['serve', 'Saque']].map(([k, l]) => (
+                            <button key={k} type="button" onClick={() => setRankingSortBy(k)} className={`px-2 py-0.5 rounded text-[10px] font-bold border ${rankingSortBy === k ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-950 text-slate-400 border-white/10'}`}>{l}</button>
+                          ))}
+                        </div>
+                        <div className="text-[10px] text-slate-400">Amistad recíproca + purga de cuentas eliminadas · Auto-sync cada 10 min (último: {lastRankingSync} · tick {busTick}) · Bloqueados: {(data.social?.blockedUsers || []).length}</div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2">
+                        <div className="font-bold text-white">Ranking de amigos (promedio 6 stats + especialidad)</div>
+                        {friendsRanking.length ? friendsRanking.map((p) => (
+                          <div key={p.key} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
+                            <button type="button" onClick={() => { setSelectedTargetPlayerKey(p.key); if (p.code && p.key !== myKey) { setChatPeerCode(p.code); markPeerSeen(p.code); } }} className="text-left flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold">{['🥇','🥈','🥉'][p.rank - 1] || `#${p.rank}`} {p.name}</span>
+                                <span className="text-orange-300 font-bold">Prom {p.metrics.avg}</span>
+                                <span className="text-slate-400 text-[10px]">· {p.jump} cm ({p.metrics.jumpPctOf133}%)</span>
+                                {p.key === myKey && <span className="text-[9px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200">Tú</span>}
+                                {unreadByPeer[String(p.code || '').toUpperCase()] > 0 && <span className="w-2 h-2 rounded-full bg-orange-400" />}
+                              </div>
+                              <div className="text-[10px] text-sky-300">Destaca en: {p.metrics.specialtyText}</div>
+                              <div className="h-1.5 rounded bg-slate-800"><div className="bar-x h-full rounded bg-orange-400" style={{ width: `${Math.min(100, p.metrics.avg)}%` }} /></div>
+                            </button>
+                            {p.key !== myKey && (
+                              <div className="flex gap-1 shrink-0">
+                                <button type="button" onClick={() => removeFriend(p.code, p.name)} className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px]">Eliminar</button>
+                                <button type="button" onClick={() => reportAndBlockUser(p.code, p.name, 'Reporte desde ranking de amigos')} className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">Bloquear</button>
+                              </div>
+                            )}
+                          </div>
+                        )) : <div className="text-[11px] text-slate-400">Sin amigos conectados todavía.</div>}
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2">
+                        <div className="flex justify-between items-center">
+                          <span className="font-bold text-white">Ranking mundial (promedio 6 stats + especialidad)</span>
+                          <div className="flex gap-1">
+                            {[['ciudad', 'Ciudad'], ['region', 'Región'], ['pais', 'País']].map(([k, l]) => <button key={k} onClick={() => setWorldScope(k)} className={`px-2 py-1 rounded text-[10px] font-bold ${worldScope === k ? 'bg-orange-500 text-slate-950' : 'bg-slate-950 text-slate-400'}`}>{l}</button>)}
+                          </div>
+                        </div>
+                        {worldRanking.map((p) => (
+                          <div key={p.key} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
+                            <button type="button" onClick={() => setSelectedTargetPlayerKey(p.key)} className="text-left flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold">{['🥇','🥈','🥉'][p.rank - 1] || `#${p.rank}`} {p.name}</span>
+                                <span className="text-orange-300 font-bold">Prom {p.metrics.avg}</span>
+                                <span className="text-slate-400 text-[10px]">· {p.jump} cm ({p.metrics.jumpPctOf133}%)</span>
+                              </div>
+                              <div className="text-[10px] text-sky-300">Destaca en: {p.metrics.specialtyText}</div>
+                              <div className="h-1.5 rounded bg-slate-800"><div className="bar-x h-full rounded bg-orange-400" style={{ width: `${Math.min(100, p.metrics.avg)}%` }} /></div>
+                            </button>
+                            {p.key !== myKey && <button type="button" onClick={() => reportAndBlockUser(p.code, p.name, 'Reporte desde ranking mundial')} className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px] shrink-0">Bloquear</button>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2.5">
+                        <div className="font-bold text-orange-300">Solicitud a: {chosenPlayer ? `#${chosenPlayer.rank} ${chosenPlayer.name}` : 'Selecciona'}</div>
+                        <select value={chosenPlayer?.key || ''} onChange={(e) => setSelectedTargetPlayerKey(e.target.value)} className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs">
+                          {unifiedSelectable.map((p) => <option key={p.key} value={p.key}>{p.name} ({p.code}) · {p.sourceScope}</option>)}
+                        </select>
+                        <input value={requestNote} onChange={(e) => setRequestNote(e.target.value)} className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+                        <button type="button" disabled={!chosenPlayer} onClick={() => { if (!chosenPlayer) return; if (chosenPlayer.code) { sendBusMessage(myCode, data.profile.name || 'Jugador', chosenPlayer.code, requestNote, 'request'); channelRef.current?.postMessage?.({ type: 'msg', fromCode: myCode, fromName: data.profile.name || 'Jugador', toCode: chosenPlayer.code }); } setBusTick((t) => t + 1); notify(`Solicitud enviada a ${chosenPlayer.name}`); }} className="w-full py-2 rounded-xl bg-orange-500 text-slate-950 font-black disabled:opacity-40">Enviar solicitud</button>
+
+                        {incomingMessages.filter((m) => m.kind === 'request' && !m.accepted && !acceptedSet.has(String(m.fromCode || '').toUpperCase())).length > 0 && (
+                          <div className="space-y-2 pt-2 border-t border-white/10">
+                            <div className="text-[10px] text-amber-300 font-bold">Solicitudes pendientes de aceptar</div>
+                            {incomingMessages.filter((m) => m.kind === 'request' && !m.accepted && !acceptedSet.has(String(m.fromCode || '').toUpperCase())).slice(-5).reverse().map((m) => {
+                              const senderCode = String(m.fromCode || '').toUpperCase();
+                              return (
+                                <div key={m.id} className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-bold flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-400" />{m.fromName || senderCode} <span className="text-[10px] text-slate-400">({m.time})</span></span>
+                                    <div className="flex gap-1">
+                                      <button type="button" onClick={() => acceptIncomingRequest(m)} className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-bold">Aceptar</button>
+                                      <button type="button" onClick={() => rejectIncomingRequest(m)} className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">Rechazar</button>
+                                      <button type="button" onClick={() => reportAndBlockUser(senderCode, m.fromName, 'Bloqueado en solicitud')} className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">Bloquear</button>
+                                    </div>
+                                  </div>
+                                  <div className="text-slate-200">{m.text}</div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-white">Chat directo</span>
+                            {activePeerCode && <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px]"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />{activePeerName} · {peerThread.length}</span>}
+                          </div>
+                          {activePeerCode && (
+                            <div className="flex gap-1">
+                              <button type="button" onClick={() => reportAndBlockUser(activePeerCode, activePeerName, 'Reporte en chat')} className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">Reportar</button>
+                              <button type="button" onClick={() => reportAndBlockUser(activePeerCode, activePeerName, 'Bloqueado en chat')} className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px]">Bloquear</button>
+                            </div>
+                          )}
+                        </div>
+                        {chatPeers.length > 0 ? (
+                          <>
+                            <div className="flex flex-wrap gap-1.5">
+                              {chatPeers.map((code) => {
+                                const peerName = bus.profiles[code]?.name || (data.social?.friends || []).find((f) => String(f.code || '').toUpperCase() === code)?.name || code;
+                                const u = unreadByPeer[code] || 0;
+                                return (
+                                  <button key={code} type="button" onClick={() => { setChatPeerCode(code); markPeerSeen(code); }} className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 ${activePeerCode === code ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-950 text-slate-300 border-white/10'}`}>
+                                    <span>{peerName}</span>
+                                    {u > 0 && <span className="w-2 h-2 rounded-full bg-rose-400" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <input value={chatFilterText} onChange={(e) => setChatFilterText(e.target.value)} placeholder="Buscar en este chat..." className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-1.5 text-[11px]" />
+                            <div className="max-h-60 overflow-y-auto space-y-2 p-3 rounded-xl bg-slate-950 border border-white/10">
+                              {peerThread.length ? peerThread.map((m) => {
+                                const mine = String(m.fromCode || '').toUpperCase() === myCode;
+                                const reactions = m.reactions || {};
+                                return (
+                                  <div key={m.id} className={`p-2.5 rounded-2xl text-[11px] space-y-1.5 ${mine ? 'bg-orange-500 text-slate-950 font-medium ml-8' : 'bg-slate-900 text-slate-100 mr-8 border border-white/5'}`}>
+                                    <div className="flex justify-between text-[9px] opacity-80"><span className="font-bold">{mine ? 'Tú' : (m.fromName || m.fromCode)}</span><span>{m.time}</span></div>
+                                    <div className="leading-relaxed whitespace-pre-line">{m.text}</div>
+                                    <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                                      <div className="flex gap-1">
+                                        {['🔥', '💪', '🏐'].map((emo) => {
+                                          const count = (reactions[emo] || []).length;
+                                          const active = (reactions[emo] || []).includes(myCode);
+                                          return <button key={emo} type="button" onClick={() => { toggleBusReaction(m.id, emo, myCode); setBusTick((t) => t + 1); }} className={`px-1.5 py-0.5 rounded-lg text-[10px] ${active ? 'bg-black/25 ring-1 ring-white/40' : 'bg-black/15'}`}>{emo}{count > 0 ? ` ${count}` : ''}</button>;
+                                        })}
+                                      </div>
+                                      <button type="button" onClick={() => { navigator.clipboard?.writeText?.(m.text); notify('Mensaje copiado'); }} className="text-[9px] opacity-75 hover:opacity-100 underline">Copiar</button>
+                                    </div>
+                                  </div>
+                                );
+                              }) : <div className="text-[11px] text-slate-400">Sin mensajes en este hilo todavía.</div>}
+                              <div ref={threadEndRef} />
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              <button type="button" onClick={() => sendPeerChatMessage(`Mi rutina de hoy:\n${routineDrills.map((d) => `• ${d.name} ${d.sets}×${d.reps}`).join('\n') || 'Descanso'}`)} className="px-2 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-[10px] text-sky-200 font-bold">Enviar mi rutina de hoy</button>
+                              {QUICK_CHAT_REPLIES.map((q) => <button key={q} type="button" onClick={() => sendPeerChatMessage(q)} className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-[10px] text-slate-300">{q}</button>)}
+                            </div>
+                            {peerChatInput.trim().length > 0 && <div className="text-[10px] text-orange-300">Escribiendo mensaje para {activePeerName}...</div>}
+                            <form onSubmit={(e) => { e.preventDefault(); sendPeerChatMessage(); }} className="flex gap-2">
+                              <input value={peerChatInput} onChange={(e) => setPeerChatInput(e.target.value)} placeholder={`Escribe a ${activePeerName}...`} className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs" />
+                              <button type="submit" className="px-3.5 py-2 rounded-xl bg-orange-500 text-slate-950 font-black">Enviar</button>
+                            </form>
+                          </>
+                        ) : <div className="text-[11px] text-slate-400">Acepta una solicitud o conéctate por código para abrir el chat.</div>}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </main>
+              <nav className="grid grid-cols-3 sm:grid-cols-6 border-t border-white/10 bg-slate-950 p-1.5 gap-1 lg:hidden">
+                {NAV_ITEMS.map(([id, , shortLbl]) => (
+                  <button key={id} onClick={() => { setActiveTab(id); if (id === 'social') { markAllSeen(); setData((p) => syncMutualFriendsFromBus(p)); } }} className={`relative py-2 rounded-xl text-[11px] font-bold ${activeTab === id ? 'bg-white/10 text-orange-400' : 'text-slate-400'}`}>
+                    {shortLbl}
+                    {id === 'social' && unreadCount > 0 && <span className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-orange-400" />}
+                  </button>
+                ))}
+              </nav>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
+  </script>
+</body>
+</html>
