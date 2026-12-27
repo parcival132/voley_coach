@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>VolleyCoach — Tus estadísticas + IA</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
@@ -26,6 +26,12 @@
     button { transition: background-color .2s, transform .1s; }
     button:active { transform: scale(.96); }
     @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @keyframes pop { from { opacity: 0; transform: scale(.4); } }
+    @keyframes draw { from { stroke-dashoffset: 1; } }
+    polygon[stroke-width="2.2"], polygon[stroke-width="1.8"] { transform-box: view-box; transform-origin: center; animation: pop .7s cubic-bezier(.2,1.4,.4,1) both; }
+    polyline[pathLength] { stroke-dasharray: 1; animation: draw 1s ease-out both; }
+    main > div > div { animation: fadeSlideUp .4s ease-out both; }
+    main > div > div + div { animation-delay: .1s; }
     .anim-enter {
       animation: fadeSlideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
@@ -40,8 +46,66 @@
       animation: gridDrift 18s linear infinite;
     }
   </style>
+  <style>
+    @media (max-width: 1023px) {
+      body { overflow-x: hidden; }
+      #root > div { padding: 0; align-items: stretch; }
+      .hud-glow { max-width: 100% !important; border: 0; border-radius: 0; animation: none; overflow: visible; }
+      aside { display: contents; }
+      .side-foot { order: 2; padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+      .content-col { order: 1; min-width: 0; }
+      main { padding: 12px !important; overflow: visible !important; }
+      .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; grid-template-columns: repeat(6, 1fr) !important; padding-bottom: calc(6px + env(safe-area-inset-bottom)) !important; }
+      .tabbar button { min-height: 46px; }
+      .grid > * { min-width: 0; }
+      input:not([type=range]), select, textarea { font-size: 16px !important; min-width: 0; max-width: 100%; }
+      button { min-height: 34px; }
+      .text-\[9px\], .text-\[10px\] { font-size: 12px !important; }
+      .text-\[11px\], main .text-xs { font-size: 13px !important; line-height: 1.45; }
+      .drill-head { flex-direction: column; }
+      video, img, svg { max-width: 100%; }
+    }
+  </style>
 </head>
 <body class="min-h-screen bg-[#07090f] text-slate-100 court-grid selection:bg-orange-500 selection:text-slate-950">
+  <div id="intro" role="img" aria-label="Animación de un remate de vóley">
+    <style>
+      #intro{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#1e293b,#07090f 70%);animation:out .5s 3.6s forwards}
+      #intro svg{width:min(94vw,720px);animation:shake .35s 1.87s}
+      #intro .p{animation:jump 2.6s cubic-bezier(.3,.7,.3,1) both}
+      #intro .arm{transform-origin:188px 112px;animation:swing 2.6s both}
+      #intro .ball{animation:ball 2.6s linear both}
+      #intro .trail{stroke-dasharray:240;stroke-dashoffset:240;animation:trail .5s 1.43s forwards}
+      #intro .boom{transform-origin:338px 260px;opacity:0;animation:boom .8s 1.87s}
+      #intro .title{opacity:0;transform-origin:200px 40px;animation:title .5s 1.95s forwards}
+      #intro button{position:absolute;bottom:24px;right:24px;color:#cbd5e1;border:1px solid #ffffff33;border-radius:12px;padding:8px 16px;font:600 13px system-ui}
+      @keyframes jump{0%{transform:translate(-120px,38px)}30%{transform:translate(-45px,38px) scaleY(1)}55%{transform:translate(0,0)}68%{transform:translate(8px,2px)}100%{transform:translate(22px,38px)}}
+      @keyframes swing{0%,30%{transform:rotate(-30deg)}47%{transform:rotate(-105deg)}55%{transform:rotate(15deg)}70%,100%{transform:rotate(135deg)}}
+      @keyframes ball{0%{transform:translate(-40px,30px)}30%{transform:translate(-8px,-35px)}55%{transform:translate(0,0)}72%{transform:translate(130px,190px)}86%{transform:translate(162px,130px)}100%{transform:translate(195px,175px)}}
+      @keyframes trail{to{stroke-dashoffset:0;opacity:.2}}
+      @keyframes boom{0%{opacity:1;transform:scale(.2)}100%{opacity:0;transform:scale(2.2)}}
+      @keyframes shake{25%{transform:translate(-7px,5px)}50%{transform:translate(6px,-4px)}75%{transform:translate(-3px,2px)}}
+      @keyframes title{from{opacity:0;transform:scale(2)}to{opacity:1;transform:scale(1)}}
+      @keyframes out{to{opacity:0;visibility:hidden}}
+      @media (prefers-reduced-motion:reduce){#intro{display:none}}
+    </style>
+    <svg viewBox="0 0 400 290" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 262H390" stroke="#fb923c" stroke-width="3"/>
+      <path d="M245 262V105M245 108v62" stroke="#e2e8f0" stroke-width="4"/>
+      <path d="M237 110h16M237 125h16M237 140h16M237 155h16M237 170h16" stroke="#94a3b8"/>
+      <path class="trail" d="M208 62L338 252" stroke="#fb923c" stroke-width="12"/>
+      <g class="p" stroke="#38bdf8" stroke-width="11">
+        <path d="M188 112L175 158L160 186L135 181M175 158L185 194L168 221M188 115L207 132L232 116"/>
+        <circle cx="180" cy="91" r="12" fill="#38bdf8" stroke="none"/>
+        <path class="arm" d="M188 112V67"/>
+      </g>
+      <g class="ball"><circle cx="208" cy="60" r="12" fill="#fde047"/><path d="M197 56q12 0 18 14M205 49q12 5 14 16" stroke="#1d4ed8" stroke-width="2.5"/></g>
+      <g class="boom" stroke="#fde047" stroke-width="4"><path d="M338 238v-18M320 245l-15-13M356 245l15-13M312 260h-18M364 260h18"/><ellipse cx="338" cy="262" rx="26" ry="7"/></g>
+      <text class="title" x="200" y="42" text-anchor="middle" fill="#fff" font-family="system-ui" font-size="34" font-weight="900" font-style="italic">VOLLEYCOACH</text>
+    </svg>
+    <button type="button" onclick="document.getElementById('intro').remove()">Saltar intro</button>
+  </div>
+  <script>setTimeout(() => document.getElementById('intro')?.remove(), 4200);</script>
   <div id="root"></div>
 
   <script>
@@ -217,12 +281,18 @@
     };
 
     const BLOCKED_PATTERNS = [
-      /\b(suicid\w*|autolesi\w*|matarme|hacerme da[ñn]o)\b/i,
-      /\b(bomba|arma\w*|explosiv\w*|asesin\w*|secuestr\w*)\b/i,
-      /\b(contrase[ñn]a\w*|password\w*|tarjeta de cr[eé]dito|rut|dni|token\s*api|hack\w*)\b/i,
-      /\b(esteroides|anabol\w*|coca[ií]na|fentanilo|sobredosis)\b/i,
-      /\b(mierda|puta|puto|conchetumare|ctm|weon|hueon|imb[eé]cil|idiota|est[uú]pido|maric[oó]n|perra|zorra|asco)\b/i
+      /\b(bombas?|armas?|pistolas?|explosiv\w*|asesin\w*|secuestr\w*)\b/,
+      /\b(contrasena\w*|password\w*|tarjeta de credito|dni|mi rut|token api|hacke\w*)\b/,
+      /\b(esteroides|anabol\w*|cocaina|fentanilo|sobredosis)\b/,
+      /\b(porno\w*|nudes?|sexo|desnud\w*)\b/,
+      /\b(mierda|put[ao]s?|conchetumare|ctm|csm|we[ao]n\w*|hu?e[vb]?on\w*|culia\w*|culiao|imbecil\w*|idiota\w*|estupid[oa]s?|maricon\w*|perra|zorra|pendej\w*|gilipollas|cabron\w*|tarad[oa]s?)\b/
     ];
+    const CRISIS_PATTERN = /\b(suicid\w*|autolesi\w*|matarme|quitarme la vida|hacerme dano|cortarme las venas|no quiero vivir|quiero morir\w*)\b/;
+    const CRISIS_REPLY = 'Siento que estés pasando por algo tan difícil. No tienes que manejarlo a solas. En Chile puedes llamar gratis al *4141 (prevención del suicidio). Si estás en peligro ahora, llama al 131. Cuéntaselo también hoy a alguien de confianza y pídele que se quede contigo.';
+    const normalizeText = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\S+/g, (w) => /[a-z]/.test(w) ? w.replace(/[01345@$]/g, (c) => ({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', '@': 'a', $: 's' }[c])) : w)
+      .replace(/([a-z])\1{2,}/g, '$1');
+    const isInappropriate = (t) => BLOCKED_PATTERNS.some((re) => re.test(normalizeText(t)));
 
     const OFF_TOPIC_PATTERNS = [
       /\b(pol[ií]tica|elecciones|presidente|cripto|bitcoin|forex|trading)\b/i,
@@ -541,6 +611,7 @@
     }
 
     function sendBusMessage(fromCode, fromName, toCode, text, kind = 'request') {
+      if (isInappropriate(text)) text = '[mensaje bloqueado]';
       const bus = readSharedBus();
       const msg = { id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, fromCode: String(fromCode || '').toUpperCase(), fromName, toCode: String(toCode || '').toUpperCase(), text, kind, reactions: {}, accepted: kind === 'connect' || kind === 'accept' || kind === 'friendship', time: new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) };
       bus.messages.push(msg);
@@ -604,9 +675,67 @@
     }
 
     function moderateCoachPrompt(text) {
-      for (const re of BLOCKED_PATTERNS) if (re.test(text)) return { blocked: true, category: 'normas_seguridad', reason: 'Mensaje eliminado por normas de la comunidad.' };
+      const clean = normalizeText(text);
+      if (CRISIS_PATTERN.test(clean)) return { blocked: true, category: 'apoyo', reason: CRISIS_REPLY };
+      if (isInappropriate(text)) return { blocked: true, category: 'normas_seguridad', reason: 'No puedo responder ese mensaje. Escríbelo sin insultos ni contenido inapropiado.' };
       for (const re of OFF_TOPIC_PATTERNS) if (re.test(text)) return { blocked: true, category: 'fuera_alcance', reason: 'Solo respondo temas de voleibol y entrenamiento.' };
       return { blocked: false };
+    }
+
+    function coachTopics(text, data, drills) {
+      const q = normalizeText(text);
+      const area = [[/salt/, 'Salto'], [/tecnic/, 'Técnica'], [/fuerza|pierna/, 'Fuerza'], [/defen|recep/, 'Defensa'], [/bloque/, 'Bloqueo'], [/saque/, 'Saque']].find(([re]) => re.test(q))?.[1];
+      if (area && /ejercicio/.test(q)) {
+        const lv = Math.max(0, LEVELS.indexOf(data.routineConfig?.difficulty || 'Medio'));
+        const start = Math.round((data.fatigueLevel === 'Alto' ? Math.min(lv, 1) : lv) / 5 * (BANK[area].length - 3));
+        return `Ejercicios de ${area} para tu nivel:\n${BANK[area].slice(start, start + 3).map((row) => { const [n, d, c] = row.split('|'); return `• ${n} (${d}): ${c}`; }).join('\n')}\nSi quieres repetirlos en la semana, marca ${area} en Rutina.`;
+      }
+      const tips = [
+        [/dolor|duele|lesion|esguince|torci|molestia/, 'Si algo duele, detén el ejercicio. No saltes sobre una articulación hinchada o que no soporte peso, y consulta a un kinesiólogo o médico. Avisa también a tu entrenador o a un adulto.'],
+        [/calenta|calentar/, 'Calentamiento de 10 a 12 min:\n1. Trote y desplazamientos, 3 min.\n2. Movilidad de tobillo, cadera y hombro, 3 min.\n3. Sentadillas y zancadas, 2 min.\n4. Saltos progresivos y pases suaves, 3 min.'],
+        [/remat|ataqu/, 'Remate:\n1. Espera a ver la altura del pase antes de partir.\n2. Último paso rápido y brazos atrás.\n3. Codo alto y contacto delante del hombro.\nPrueba: 3 series de 8 a una zona marcada y anota aciertos.'],
+        [/bloque/, 'Bloqueo:\n1. Manos a la altura de los hombros antes de moverte.\n2. Mira al armador y luego al atacante.\n3. Pasa las manos sobre la red con dedos abiertos.'],
+        [/recep|recib|antebrazo/, 'Recepción:\n1. Llega antes que el balón y frena.\n2. Brazos estirados y plataforma hacia el armador.\n3. Empuja con las piernas, sin balancear los brazos.'],
+        [/saque|sacar/, 'Saque:\n1. Misma rutina antes de cada saque.\n2. Lanzamiento corto y delante del hombro de golpeo.\n3. Primero precisión, después potencia.'],
+        [/armad|levanta|dedos/, 'Armado:\n1. Llega bajo el balón antes de tocarlo.\n2. Manos sobre la frente.\n3. Extiende piernas y brazos a la vez.'],
+        [/defen/, 'Defensa:\n1. Posición baja y peso adelante.\n2. Quieto cuando el rival golpea.\n3. Levanta el balón alto hacia el centro.'],
+        [/descans|dorm|sueno|cansad|fatiga/, 'Procura dormir de 8 a 10 horas y deja al menos un día libre por semana. Si vienes cansado, baja la dificultad y los saltos.'],
+        [/agua|hidrat/, 'Toma agua antes, durante y después de entrenar, sobre todo con calor. Para un plan de comidas, consulta a un nutricionista.'],
+        [/nervi|confian|motiva|frustr|miedo/, 'Elige una sola meta para la próxima jugada, respira lento antes de sacar y habla con tu equipo. Un error no define el partido.'],
+        [/mejorar|debil|flojo/, (() => { const low = [...RADAR_AXES].sort((a, b) => (data.playerStats?.[a.key] || 0) - (data.playerStats?.[b.key] || 0))[0]; return `Tu puntaje más bajo es ${low.label}. Agrégalo dos días en "Organiza tu semana" y repite el test en un mes.`; })()],
+        [/hoy|que entreno/, `Para hoy:\n${drills.map((d) => `• ${d.name}: ${d.sets}×${d.reps}`).join('\n') || 'Es tu día de descanso.'}`]
+      ];
+      return tips.find(([re]) => re.test(q))?.[1] || null;
+    }
+
+    function IdolVideos({ idol, data, setData }) {
+      const [url, setUrl] = useState('');
+      const [error, setError] = useState('');
+      const list = data.idolVideos?.[idol.id] || [];
+      const save = (next) => setData((p) => ({ ...p, idolVideos: { ...p.idolVideos, [idol.id]: next } }));
+      const add = (e) => {
+        e.preventDefault();
+        const id = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/))([\w-]{11})/)?.[1];
+        if (!id) { setError('Pega un enlace de YouTube.'); return; }
+        if (!list.includes(id)) save([...list, id]);
+        setUrl(''); setError('');
+      };
+      return (
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-white/10 text-xs space-y-2">
+          <div className="font-bold text-orange-300">Videos de {idol.name}</div>
+          <div className="flex gap-2 flex-wrap">
+            {['mejores jugadas', 'remate', 'saque', 'entrenamiento'].map((t) => <a key={t} target="_blank" rel="noreferrer" href={`https://www.youtube.com/results?search_query=${encodeURIComponent(`${idol.name} volleyball ${t}`)}`} className="px-3 py-1.5 rounded-xl border border-white/15 hover:bg-white/10">Buscar {t}</a>)}
+          </div>
+          <form onSubmit={add} className="flex gap-2">
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Pega un video que te guste" className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2" />
+            <button className="px-3 rounded-xl bg-orange-500 text-slate-950 font-black">Guardar</button>
+          </form>
+          {error && <div className="text-rose-300">{error}</div>}
+          <div className="grid grid-cols-2 gap-2">
+            {list.map((id) => <div key={id}><a href={`https://www.youtube.com/watch?v=${id}`} target="_blank" rel="noreferrer"><img src={`https://i.ytimg.com/vi/${id}/mqdefault.jpg`} alt={`Ver video de ${idol.name}`} className="w-full rounded-xl" /></a><button onClick={() => save(list.filter((x) => x !== id))} className="underline text-slate-400">Quitar</button></div>)}
+          </div>
+        </div>
+      );
     }
 
     const DAYS = ['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
@@ -772,9 +901,9 @@
           const routine = buildDayDrills(data.routineConfig, data.fatigueLevel).map((d) => d.name).join(', ') || 'descanso';
           const out = await engine.current.chat.completions.create({ max_tokens: 350, temperature: 0.5, messages: [
             { role: 'system', content: `Eres un entrenador de voleibol. Responde en español, breve y seguro. Posición: ${data.profile.position}. Nivel: ${data.profile.level}. Fatiga: ${data.fatigueLevel}. Rutina del día: ${routine}. Si hay dolor, recomienda parar y consultar a un profesional.` },
-            { role: 'user', content: last.text }
+            ...data.chat.slice(0, data.chat.indexOf(last) + 1).filter((m) => !m.filtered).slice(-6).map((m) => ({ role: m.role, content: m.text }))
           ] });
-          setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'assistant', text: out.choices[0].message.content }] }));
+          setData((p) => ({ ...p, chat: [...p.chat, { id: Date.now(), role: 'assistant', text: isInappropriate(out.choices[0].message.content) ? 'Respuesta filtrada. Reformula tu pregunta.' : out.choices[0].message.content }] }));
           setStatus('');
         } catch (err) { setStatus(`No se pudo usar la IA avanzada: ${err.message}`); }
         setBusy(false);
@@ -815,6 +944,7 @@
         playerStats,
         monthlyTests: Array.isArray(parsed.monthlyTests) ? parsed.monthlyTests : [],
         customIdols: mergedCustomIdols,
+        idolVideos: parsed.idolVideos || {},
         routineConfig: { ...DEFAULT_DATA.routineConfig, ...(parsed.routineConfig || {}) },
         social: cleanSocial,
         videoAnalyses: Array.isArray(parsed.videoAnalyses) ? parsed.videoAnalyses : [],
@@ -833,6 +963,8 @@
       const pos = data.profile?.position || 'Central';
       const fatigue = data.fatigueLevel || 'Medio';
       const drills = buildDayDrills(data.routineConfig, fatigue);
+      const topic = coachTopics(raw, data, drills);
+      if (topic) return topic;
 
       if (/^(hola|buenas|hey|qué tal|que tal|wena|holi)\b/i.test(q) && q.length <= 24) {
         return `¡Hola! Todo bien por acá. Hoy estás configurado como ${pos}, semana ${week} (${diff}) y fatiga ${fatigue}. Si quieres, dime qué quieres trabajar hoy (salto, bloqueo, recepción o pedir tu rutina).`;
@@ -957,7 +1089,7 @@
         <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-white/10 space-y-1.5">
           <div className="flex justify-between text-[10px] text-slate-400"><span>Gráfica guardada (ref {MAX_HUMAN_JUMP_CM} cm)</span><span className="text-orange-300 font-bold">Actual: {series[series.length - 1].cm} cm ({jumpToScore100(series[series.length - 1].cm)}%)</span></div>
           <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-24">
-            <polyline fill="none" stroke="#fb923c" strokeWidth="2.4" points={pts.join(' ')} />
+            <polyline pathLength="1" fill="none" stroke="#fb923c" strokeWidth="2.4" points={pts.join(' ')} />
             {series.map((j, idx) => { const [x, y] = pts[idx].split(',').map(Number); return <circle key={j.id || idx} cx={x} cy={y} r={idx === series.length - 1 ? 4.5 : 3} fill={idx === series.length - 1 ? '#f97316' : '#38bdf8'} />; })}
           </svg>
         </div>
@@ -1337,22 +1469,35 @@
         notify(`Reportado y bloqueado: ${name || cleanCode}`);
       };
 
-      const deleteAccount = (wipeBus = false) => {
-        if (!window.confirm('¿Eliminar tu cuenta y borrar tus datos de Gzone / rankings / otros dispositivos?')) return;
-        const deletedCode = myCode;
-        removeProfileFromBus(deletedCode);
-        if (wipeBus) safeStorageRemove(SHARED_BUS_KEY);
-        safeStorageRemove(STORAGE_KEY);
-        safeStorageRemove(JUMPS_VAULT_KEY);
-        channelRef.current?.postMessage?.({ type: 'account_deleted', deletedCode, actorCode: deletedCode });
-        fileHandleRef.current = null; setLinkedFileName(''); keepHandle(null);
-        setData({ ...DEFAULT_DATA, jumps: [] }); setRegForm(DEFAULT_DATA.profile);
-        setBusTick((t) => t + 1); setScreen('auth'); notify('Cuenta y datos eliminados');
+      const deleteAccount = async () => {
+        if (!window.confirm('¿Eliminar TODO? Se borran tu perfil, saltos, mensajes, tu ranking en línea y el archivo JSON anclado. No se puede deshacer.')) return;
+        try {
+          const handle = fileHandleRef.current || await idbHandle('readonly');
+          if (handle && await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') { window.alert('No se borró nada: falta permiso sobre tu archivo JSON.'); return; }
+          if (data.social?.onlineId && SUPABASE_URL) await db('rpc/borrar', { p_code: data.social.onlineId, p_secret: data.social.onlineSecret });
+          clearTimeout(saveTimerRef.current);
+          fileHandleRef.current = null;
+          let fileMsg = 'No había un JSON anclado. Si descargaste copias, bórralas a mano.';
+          if (handle) {
+            try {
+              if (handle.remove) { await handle.remove(); fileMsg = 'Se borró el JSON anclado.'; }
+              else { await writeJsonHandle(handle, {}); fileMsg = 'Se vació el JSON anclado; borra el archivo a mano.'; }
+            } catch { fileMsg = 'No se pudo borrar el JSON; bórralo a mano.'; }
+          }
+          await keepHandle(null);
+          removeProfileFromBus(myCode);
+          channelRef.current?.postMessage?.({ type: 'account_deleted', deletedCode: myCode, actorCode: myCode });
+          if (!Object.keys(readSharedBus().profiles).length) safeStorageRemove(SHARED_BUS_KEY);
+          [STORAGE_KEY, JUMPS_VAULT_KEY, DELETED_ACCOUNTS_KEY].forEach(safeStorageRemove);
+          window.alert(`Datos eliminados. ${fileMsg}`);
+          window.location.reload();
+        } catch (err) { window.alert(`No se pudo completar el borrado: ${err.message}`); }
       };
 
       const handleRegisterSubmit = async (e) => {
         e.preventDefault();
         const trimmedName = regForm.name.trim();
+        if (isInappropriate(trimmedName)) { setAuthError('Elige un apodo apropiado.'); return; }
         if (!trimmedName) { setAuthError('Ingresa tu nombre para crear y anclar tu JSON.'); return; }
         const resolved = resolveIdol(regForm.idolId, data.customIdols);
         const customIdols = resolved.isFallback ? { ...(data.customIdols || {}), [resolved.id]: resolved } : (data.customIdols || {});
@@ -1478,6 +1623,7 @@
       const sendPeerChatMessage = (customText = '') => {
         const clean = String(customText || peerChatInput).trim();
         if (!clean || !activePeerCode || isAccountDeletedGlobal(activePeerCode)) return;
+        if (isInappropriate(clean) || /\d[\d\s-]{7,}\d|\S+@\S+\.\w+/.test(clean)) { notify('No enviado: tiene lenguaje inapropiado o datos de contacto'); return; }
         sendBusMessage(myCode, data.profile.name || 'Jugador', activePeerCode, clean, 'reply');
         channelRef.current?.postMessage?.({ type: 'msg', fromCode: myCode, fromName: data.profile.name || 'Jugador', toCode: activePeerCode });
         if (!customText) setPeerChatInput('');
@@ -1638,18 +1784,18 @@
                   </button>
                 ))}
               </nav>
-              <div className="px-4 py-3 bg-white/[0.03] border-t border-white/5 space-y-2 text-[11px]">
+              <div className="side-foot px-4 py-3 bg-white/[0.03] border-t border-white/5 space-y-2 text-[11px]">
                 <div className="flex items-center justify-between">
                   <span className="text-emerald-300 truncate">{toast}</span>
                   <span className="text-slate-400 text-[10px]">{fileHandleRef.current ? linkedFileName : 'Local'}</span>
                 </div>
                 <button type="button" onClick={() => deleteAccount(true)} className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[10px] font-bold">
-                  Eliminar cuenta y datos Gzone
+                  Eliminar todo (incluye el JSON)
                 </button>
               </div>
             </aside>
 
-            <div className="flex-1 flex flex-col min-h-0">
+            <div className="content-col flex-1 flex flex-col min-h-0">
               {liveBanner && activeTab !== 'social' && (
                 <div className="px-4 py-2 bg-orange-500/15 border-b border-orange-400/30 flex items-center justify-between text-xs">
                   <span className="text-orange-200 font-semibold flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-orange-400" />{liveBanner}</span>
@@ -1808,7 +1954,8 @@
                       <div className="text-slate-400">{currentIdol.summary} Los puntajes 0-100 son orientativos.</div>
                       {data.customIdols?.[currentIdol.id] && <button onClick={() => setData((p) => { const c = { ...p.customIdols }; delete c[currentIdol.id]; return { ...p, customIdols: c, profile: { ...p.profile, idolId: 'simon' } }; })} className="underline text-rose-300">Eliminar este jugador</button>}
                     </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    <IdolVideos idol={currentIdol} data={data} setData={setData} />
+<div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
                       {filteredIdols.map((item) => <button key={item.id} onClick={() => setData((p) => ({ ...p, profile: { ...p.profile, idolId: item.id } }))} className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${currentIdol.id === item.id ? 'bg-orange-500 text-slate-950 border-orange-300' : 'bg-slate-900 text-slate-300 border-white/10'}`}>{item.name} · {item.country}</button>)}
                     </div>
                     <div className="grid lg:grid-cols-2 gap-4">
@@ -1862,7 +2009,7 @@
                         const isDone = completedDrillIds.includes(item.id);
                         return (
                           <div key={item.id} className={`p-4 rounded-2xl border space-y-2 ${isDone ? 'bg-emerald-950/25 border-emerald-400/35' : 'bg-slate-900/80 border-white/10'}`}>
-                            <div className="flex items-start justify-between gap-2">
+                            <div className="drill-head flex items-start justify-between gap-2">
                               <div className="space-y-1">
                                 <div className="text-sm font-bold text-white flex items-center gap-2">
                                   <span>{item.name}</span>
@@ -1918,7 +2065,10 @@
 
                 {activeTab === 'ai' && (
                   <div className="flex flex-col h-full min-h-[450px] space-y-3">
-                    <SmartAI data={data} setData={setData} />
+                    <div className="flex gap-1.5 flex-wrap">
+  {['Ejercicios de salto', '¿Cómo mejoro mi remate?', 'Calentamiento', '¿En qué debo mejorar?', '¿Qué entreno hoy?'].map((q) => <button key={q} type="button" onClick={() => setChatInput(q)} className="px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-slate-300 hover:bg-white/10">{q}</button>)}
+</div>
+<SmartAI data={data} setData={setData} />
                     <div className="space-y-2 flex-1 max-h-[360px] overflow-y-auto">
                       {data.chat.map((m) => <div key={m.id} className={`p-3 rounded-2xl text-xs whitespace-pre-line ${m.role === 'user' ? 'bg-orange-500 text-slate-950 font-medium ml-12' : m.filtered ? 'bg-amber-950/70 border border-amber-500/40 text-amber-200 mr-12' : 'bg-slate-900 border border-white/10 mr-12'}`}>{m.text}</div>)}
                     </div>
@@ -1958,7 +2108,7 @@
                       <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 space-y-2">
                         <div className="font-bold text-white">Ranking de amigos (promedio 6 stats + especialidad)</div>
                         {friendsRanking.length ? friendsRanking.map((p) => (
-                          <div key={p.key} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
+                          <div key={p.key} className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
                             <button type="button" onClick={() => { setSelectedTargetPlayerKey(p.key); if (p.code && p.key !== myKey) { setChatPeerCode(p.code); markPeerSeen(p.code); } }} className="text-left flex-1 space-y-0.5">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold">{['🥇','🥈','🥉'][p.rank - 1] || `#${p.rank}`} {p.name}</span>
@@ -1988,7 +2138,7 @@
                           </div>
                         </div>
                         {worldRanking.map((p) => (
-                          <div key={p.key} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
+                          <div key={p.key} className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${chosenPlayer?.key === p.key ? 'bg-orange-500/15 border-orange-400/50' : 'bg-slate-950 border-white/5'}`}>
                             <button type="button" onClick={() => setSelectedTargetPlayerKey(p.key)} className="text-left flex-1 space-y-0.5">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold">{['🥇','🥈','🥉'][p.rank - 1] || `#${p.rank}`} {p.name}</span>
@@ -2103,7 +2253,7 @@
                   </div>
                 )}
               </main>
-              <nav className="grid grid-cols-3 sm:grid-cols-6 border-t border-white/10 bg-slate-950 p-1.5 gap-1 lg:hidden">
+              <nav className="tabbar grid grid-cols-3 sm:grid-cols-6 border-t border-white/10 bg-slate-950 p-1.5 gap-1 lg:hidden">
                 {NAV_ITEMS.map(([id, , shortLbl]) => (
                   <button key={id} onClick={() => { setActiveTab(id); if (id === 'social') { markAllSeen(); setData((p) => syncMutualFriendsFromBus(p)); } }} className={`relative py-2 rounded-xl text-[11px] font-bold ${activeTab === id ? 'bg-white/10 text-orange-400' : 'text-slate-400'}`}>
                     {shortLbl}
@@ -2116,6 +2266,11 @@
         </div>
       );
     }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
+  </script>
+</body>
+</html>
 
     ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
   </script>
