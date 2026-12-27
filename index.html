@@ -1261,6 +1261,7 @@
       };
 
       useEffect(() => {
+        navigator.storage?.persist?.();
         purgeBusPhantoms();
         const root = document.getElementById('root');
         if (root) root.dataset.mounted = '1';
@@ -1664,6 +1665,17 @@
         notify(usedTrials ? `Test guardado desde pruebas · Prom ${avg}` : `Test mensual guardado · Prom ${avg}`);
       };
 
+      const saveCopy = async () => {
+        const name = 'volleycoach-perfil.json';
+        const file = new File([JSON.stringify(data, null, 2)], name, { type: 'application/json' });
+        if (!window.showSaveFilePicker && navigator.canShare?.({ files: [file] })) {
+          try { await navigator.share({ files: [file] }); return; }
+          catch (err) { if (err?.name === 'AbortError') return; }
+        }
+        downloadJsonFile(data, name);
+        notify('Copia descargada: búscala en Descargas');
+      };
+
       const anchorJson = async () => {
         try {
           const h = await window.showSaveFilePicker({ suggestedName: 'volleycoach-perfil.json', types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }] });
@@ -1808,10 +1820,11 @@
                   <div className="grid lg:grid-cols-2 gap-4">
                     <div className="space-y-4">
                       <div className="p-3 rounded-2xl border border-emerald-400/30 bg-emerald-950/30 text-xs space-y-2">
-                        <div className="font-bold text-emerald-300">{fileHandleRef.current ? `Anclado a ${linkedFileName}` : 'Sin JSON anclado: los cambios quedan solo en este navegador'}</div>
+                        <div className="font-bold text-emerald-300">{fileHandleRef.current ? `Anclado a ${linkedFileName}` : window.showSaveFilePicker ? 'Sin JSON anclado: los cambios quedan solo en este navegador' : 'Guardado automático en este navegador. Aquí no se puede anclar: guarda una copia de vez en cuando.'}</div>
                         <div className="flex gap-2 flex-wrap">
                           {window.showSaveFilePicker && <button onClick={anchorJson} className="px-3 py-2 rounded-xl bg-emerald-400 text-slate-950 font-black">Anclar JSON</button>}
-                          <button onClick={() => downloadJsonFile(data, 'volleycoach-perfil.json')} className="px-3 py-2 rounded-xl border border-white/15">Descargar mi JSON</button>
+                          <button onClick={saveCopy} className="px-3 py-2 rounded-xl border border-white/15">Guardar copia JSON</button>
+    <label className="px-3 py-2 rounded-xl border border-white/15 cursor-pointer">Cargar mi JSON<input type="file" accept=".json,application/json" onChange={handleImportJsonFallback} className="hidden" /></label>
                         </div>
                       </div>
                       <div className="grid grid-cols-3 gap-2 text-xs">
@@ -2266,11 +2279,6 @@
         </div>
       );
     }
-
-    ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
-  </script>
-</body>
-</html>
 
     ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
   </script>
